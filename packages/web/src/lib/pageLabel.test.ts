@@ -37,6 +37,8 @@ test("resolveStaticPageLabel: longest-prefix match doesn't get shadowed", () => 
   // §73.8 Administration → Signing is its own page, not "Administration"; §73.7 /verify has its own label.
   assert.equal(resolveStaticPageLabel("/admin/signing"), "Signing");
   assert.equal(resolveStaticPageLabel("/verify"), "Verify files");
+  // §76: the user activity overview is labelled by its name, never by whose overview it is.
+  assert.equal(resolveStaticPageLabel("/admin/users/11111111-2222-3333-4444-555555555555"), "User overview");
 });
 
 test("resolveStaticPageLabel: unrecognized routes resolve to null (nothing to beacon)", () => {

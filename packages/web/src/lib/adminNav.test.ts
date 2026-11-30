@@ -79,6 +79,17 @@ test("activeAdminItem: longest prefix wins, so /admin lights only on itself", ()
   assert.equal(activeAdminItem("/system-log", PLATFORM)?.label, "System log");
 });
 
+test("the user activity overview is a group route with Platform administration active (§76.7)", () => {
+  // /admin/users/<id> has no item of its own: the longest matching href is /admin itself.
+  const path = "/admin/users/11111111-2222-3333-4444-555555555555";
+  assert.equal(activeAdminItem(path, PLATFORM)?.label, "Platform administration");
+  assert.equal(isAdminRoute(path, PLATFORM), true);
+  assert.equal(initialAdminOpen(path, null, PLATFORM), true, "landing on it opens the group");
+  // A namespace admin has no /admin item, so the route is not theirs (the page shows its empty state).
+  assert.equal(activeAdminItem(path, NS_ADMIN), null);
+  assert.equal(isAdminRoute(path, NS_ADMIN), false);
+});
+
 test("activeAdminItem: paths under an item light it; look-alike prefixes don't", () => {
   assert.equal(activeAdminItem("/namespaces/marketing", NS_ADMIN)?.label, "Namespace administration");
   assert.equal(activeAdminItem("/admin/unknown-page", PLATFORM)?.label, "Platform administration");

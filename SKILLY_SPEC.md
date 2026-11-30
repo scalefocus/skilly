@@ -54,6 +54,7 @@ Every decision below was explicitly confirmed.
 | Usage insights | **How often a skill is used, not only installed** (§68): every marketplace plugin carries a small reporting hook that tells skilly which skill, version and trigger Claude Code invoked — only for people who ticked *Share usage* and hold a usage key. Uses per skill, version, trigger and UTC day, people counted per day under a day-salted hash; the third metric of the owner-only `/usage` dashboard. Off by default; a lower bound (`npx skills add` and MCP never report) |
 | Agent sync API | **A desktop agent keeps a user's skills in step without manual keys** (§69; first client: AION). `POST /api/agent/v1/sync` takes an **Entra access token** (scope `Skills.Sync`) and returns every skill the user may see plus one **short-lived agent key** (12 h default, 24 h max) that the git gateway accepts for cloning any of them, visibility re-checked on every request. The token only authenticates: roles still come from SCIM, and the API never creates a user. Agent installs are **listed on the Installed page (client AION) but not counted** as adoption. Off by default (env) |
 | Signed versions | **Every published version carries a signed statement** (§73): skilly's Ed25519 platform key signs an in-toto statement listing every file, including the `skills` installer's own `computedHash`. Users check a folder, a bundle or a `skills-lock.json` in the browser, over REST, MCP or the git host, or offline with `openssl`. Still no CLI. |
+| User activity overview | **One read-only page per account, for platform admins** (§76): what the person proposed, reviewed, posted, installed and maintains, by category, with a JSON export. Direct chats show peers and counts, never text. What the person hid on Profile stays hidden, follows are two numbers, and opening the page is audited once a day per admin and person. Profile tells every user the page exists |
 | Versioning | Proposer-supplied semver, validated strictly-increasing, immutable; beta/stable via semver prerelease; `latest`=highest stable |
 | Review | Moderated proposal pipeline; review is a **per-namespace policy flag**; global namespace always requires review |
 | Deployment | **docker compose** (6 core services + git-perms init + dev proxy); **Helm/K8s now shipped** (§16 #19) |
@@ -458,6 +459,7 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
 | Manage skill maintainers (§19) | ✅ (any) | ✅ (own ns) | maintainers of that skill | maintainers of that skill |
 | Create / edit / delete **own** skill collections (§38) | ✅ | ✅ | ✅ | ✅ |
 | Delete **anyone's** skill collection (§38, audited) | ✅ | ❌ | ❌ | ❌ |
+| Open and export a user's **activity overview** (§76, audited) | ✅ | ❌ | ❌ | ❌ |
 | Share a restricted skill with another namespace (§42) | ✅ (any) | ✅ (owner ns) | ❌ | explicit maintainers of that skill |
 | Revoke a namespace share (§42) | ✅ (any) | ✅ (owner ns **or** the receiving ns) | ❌ | explicit maintainers of that skill |
 | Draft quality improvements with AI (§44) — hosted skills, AI operational | ✅ (any) | ✅ (own ns) | explicit maintainers of that skill | explicit maintainers of that skill |
@@ -517,7 +519,7 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   last-seen page label is **never** exposed through the card.
 
 ### Delete user info (GDPR erasure)
-- The **Administration** page has a **"Delete User Info"** section (platform-admins only), after **Maintenance** and directly before **Namespaces** (Currently online, which used to follow it, now lives on the Monitoring page — §4 *Currently online*). Two header-style typeahead pickers (≥3 chars, debounced, the selection stays in the box with an ✕ to clear): **"Find a user to delete"** and an optional **"Replace maintainer to"**. **Both pickers** render each result (and the selected chip) as a card with the user's **avatar bubble**, name, email, and an **Enabled / Disabled** status chip (active vs. inactive `status`) — so an admin can see at a glance whether the account is already disabled. A right-side **Delete** button enables once a delete-target is selected; clicking it opens a **typed-to-confirm** panel (type the user's display name) summarizing the effects + transfer target + skill count — including, when a transfer target is set, that the user's leaderboard install credits move to the target (§21).
+- The **Administration** page has a **"Delete User Info"** section (platform-admins only), after **Maintenance** and **User overview** (§76.7) and directly before **Namespaces** (Currently online, which used to follow it, now lives on the Monitoring page — §4 *Currently online*). Two header-style typeahead pickers (≥3 chars, debounced, the selection stays in the box with an ✕ to clear): **"Find a user to delete"** and an optional **"Replace maintainer to"**. **Both pickers** render each result (and the selected chip) as a card with the user's **avatar bubble**, name, email, and an **Enabled / Disabled** status chip (active vs. inactive `status`) — so an admin can see at a glance whether the account is already disabled. A right-side **Delete** button enables once a delete-target is selected; clicking it opens a **typed-to-confirm** panel (type the user's display name) summarizing the effects + transfer target + skill count — including, when a transfer target is set, that the user's leaderboard install credits move to the target (§21).
 - **Erasure is anonymize-in-place (a tombstone), not a row delete** — a hard `DELETE FROM users` is impossible (`messages.author_id`, `proposals.submitted_by`, `proposal_revisions.author` are `NOT NULL` with no `ON DELETE`; `audit_log` is append-only). The `users` row is **kept and scrubbed**: `display_name = '<their email> - Deleted'` (the former email is **retained inside the display label** so deleted authors stay identifiable in message/proposal threads — e.g. `alice@corp.com - Deleted`; falls back to `Deleted User` if the row had no email), `email = ''`, `avatar = null`, **`job_title = null`, `office_location = null`, `department = null`** (directory profile — personal data, scrubbed exactly like the avatar, §28), **`directory_hidden = false`** (the preference is meaningless once the fields are gone; reset so a re-provisioned account starts at the default), `entra_object_id = null` (**detached** from Entra), `status = 'inactive'`, `erased_at = now()`. *(Trade-off: this favours traceability over strict anonymization — the structured `email` column is cleared, but the former email survives in the human label.)*
 - **Deleted (personal data):** `group_memberships` (also strips implicit namespace-admin/maintainer status), `skill_ratings` (aggregate recomputes), **`skill_hypes`** (§50 — scores drop), `skill_watches`, **`user_follows` in both directions** (where the user is the follower **or** the followee; the scrub also resets `allow_follows = true`, §35.9), `notifications`, **`user_achievements`** (§31 — and the scrub also resets `achievements_hidden = false`, `time_zone = null` and `hero_at = null`, §31.10), **`skill_collections`** with their items (§38.10 — never transferred), `tokens` (their install keys — **system installations are exempt** (§23): they have no `user_id`, so the sweep never matches them; if the erased user minted any, `created_by_user_id` stays and renders the tombstone label), and the user's explicit `skill_maintainers` rows.
 - **Anonymised in place (telemetry):** the erasure sweep sets `rum_samples.user_id` → **NULL** explicitly (§32.3; both the admin and SCIM paths) — the rows are kept so per-route performance aggregates stay true; nothing else in RUM references the user. Likewise **`ai_usage.user_id` → NULL** (§40.3), keeping AI usage totals intact. (The column's `ON DELETE SET NULL` covers only a hard row delete, which erasure never performs.)
@@ -529,6 +531,7 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
 - **Agent sync (§69):** the user's **agent keys** go with their other `tokens` rows, and their `agent_installs` rows are **deleted**. `agent_key.minted` audit rows stay (invariant #5).
 - **Review assignments (§65.9):** the user's **open** proposal assignments are cleared in the erasure transaction (audited `proposal.unassigned`, `reason: "ineligible"`, the erasing admin as actor; the pool is alerted when the proposal waits on reviewers). Decided proposals keep the assignee, now rendered with the tombstone label.
 - **Feature ideas (§60.9):** the user's `pending`, `rejected`, `closed` and `withdrawn` ideas and **all of their votes** are **deleted**; their **published** ideas stay, with no *Suggested by* line; the scrub resets `idea_attribution_hidden = false`, `idea_notifications = true` and `idea_votes_hidden = false`.
+- **User activity overview (§76):** an erased account's overview answers **404**, and the *User overview* picker never finds it. The `user.overview_viewed` and `user.overview_exported` audit rows about the account stay (invariant #5). The overview's **Delete user info** shortcut opens this section with the person already in *Find a user to delete* (`/admin?deleteUser=<userId>`, §76.10); the typed confirmation is still required.
 - **`audit_log` is untouched** (immutable, invariant #5) — it retains the actor reference and any name in `before/after`. A new `user.erased` audit row records who erased whom + the transfer summary. (CLAUDE.md's "audit retains actor PII" assumption stands; full audit-PII erasure is explicitly out of scope.)
 - **Maintainer transfer (optional):** with a "Replace maintainer to" target, each skill the user **explicitly** maintains gets the target added as an explicit maintainer (`added_by` = the acting admin) **where the target is eligible** (visibility — invariant #3); ineligible/restricted skills are **skipped and reported**, and the erased user's row is removed regardless. Implicit (namespace-admin) maintainerships aren't transferable — they're role-based, and erasure removes the user's group memberships anyway.
 - **Leaderboard credit transfer (same optional target):** with a "Replace maintainer to" target, the erased user's `install_credits` rows are **reassigned to the target** instead of deleted, so their contributor-leaderboard standing (installs + "skills adopted", §21) is retained under the successor. Two classes of row are **excepted and deleted** (as plain erasure would): **would-be self-credits** — credits for installs the *target* performed themselves; the no-self-credit rule (§21) holds even through transfer — and **duplicates** — the target already holds a credit for the same install (they co-maintained the skill); one install never counts twice for one person. Credit transfer is **independent of the maintainer-transfer eligibility check**: **all** remaining credits move, including those on restricted skills the target can't see — no leak, because the board exposes only per-person aggregates and never skill identities (invariant #3 holds); the target's "skills adopted" may therefore count skills their leaderboard "Skills" catalog link won't show (that link visibility-filters independently). Reassigned rows keep their original `access_log` timestamps, so both windows stay faithful (the target's 30d numbers may jump). **"Requests fulfilled" and "skills requested" are deliberately NOT transferred** — `fulfilled_by_user_id` / `requester_user_id` record who actually did the work / actually asked, and rewriting either would misattribute history on the request record itself (and change who appears as the requester in threads and detail pages); both stay on the tombstone, hidden from the board as today. **"Skills watched" needs no transfer** — it derives from *current* explicit maintainership, so it already follows the maintainer transfer for eligible skills. With **no target** (including the SCIM erasure path, which never has one), credits are deleted exactly as before (§21 "Erasure removes credit").
@@ -554,7 +557,7 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
 - Delivers real **joiner/mover/leaver** reflection and **pre-assignment** of namespaces before users log in.
 - **Roles resolved from synced `group_memberships` + `role_mappings`**, not token claims.
 - **Admin sync diagnostics.** The Administration page surfaces an **Identity sync (SCIM)** panel above the role-mapping editors: the count of provisioned **groups** and **users** and the most recent group-sync time. The group→role pickers can only list groups SCIM has provisioned (the `groups` table), so when that count is **0** the panel explains why — and distinguishes the two common causes: **users syncing but no groups** (Entra is provisioning Users but Group provisioning is off / no groups assigned to the app → enable Groups in the Enterprise App's provisioning scope) vs **nothing synced at all** (provisioning off, or wrong SCIM URL/token). This turns the previously bare "No synced groups yet" picker into an actionable self-diagnosis.
-- **Every Administration card is collapsible.** The Administration page is the platform admin's single console, and its cards grow over time, so **every** card is a collapsible panel (not just Namespaces): Contribution policy, Duplicate proposals, Maximum upload size, Date & time format, Chat refresh cadence, Install URL expiry, Email notifications (§12), Identity sync (SCIM), Platform admins, Maintenance, Delete User Info, and Namespaces. **Card order and the per-card body content are unchanged** — only the header/collapse chrome is added. (Namespaces and Email notifications, previously collapsible on their own, now use this same shared mechanism. **Currently online** was part of this list until it moved to the Monitoring page in v2.7.0 — it stays a collapsible card there, via this same mechanism and under its original `online` card id; see §4.)
+- **Every Administration card is collapsible.** The Administration page is the platform admin's single console, and its cards grow over time, so **every** card is a collapsible panel (not just Namespaces): Contribution policy, Duplicate proposals, Maximum upload size, Date & time format, Chat refresh cadence, Install URL expiry, Email notifications (§12), Identity sync (SCIM), Platform admins, Maintenance, User overview (§76.7), Delete User Info, and Namespaces. **Card order and the per-card body content are unchanged** — only the header/collapse chrome is added. (Namespaces and Email notifications, previously collapsible on their own, now use this same shared mechanism. **Currently online** was part of this list until it moved to the Monitoring page in v2.7.0 — it stays a collapsible card there, via this same mechanism and under its original `online` card id; see §4.)
   - **Header.** Each card's always-visible header shows the card **title**, a **compact live summary** of its current value where that value is already loaded (e.g. Contribution policy → `open to all` / `members only`; Duplicate proposals → `block` / `warn`; Maximum upload size → the selected size · the chunk size; Date & time format → `EU` / `US`; Install URL expiry → `12 months`; Platform admins → mapped-group count; Namespaces → the total namespace count; and, on the Monitoring page, Currently online → the user count), and a chevron. **Identity sync (SCIM)** additionally shows its **`N groups synced` / `N users synced` ok/warn pills in the header**, and **Email notifications** shows its **status pill** (operational / SMTP fallback / down), so a broken sync or channel stays visible while collapsed (answer 2a). Clicking anywhere on the header toggles the card. The **Currently online** window toggle (`5m/1h/8h/24h/30d`) **moves out of the header into the top of the card body**, so the header is purely the collapse control.
   - **Default + persistence.** Every card starts **collapsed**. Each card's open/closed choice is **remembered per browser** under its own key (`skilly.admin.card.<id>-open`, same localStorage mechanism as the remembered chart windows; `"1"` = open, anything else = collapsed). The legacy `skilly.admin.ns-open` and `skilly.admin.email-open` keys are **retired** — no migration; all admins get a one-time reset to all-collapsed (answer 4).
   - **Animation.** Expand/collapse animates the body open/closed via a height transition (~200ms ease) with the chevron rotating as today; `prefers-reduced-motion` gets an instant toggle with no height animation.
@@ -1327,6 +1330,7 @@ owner's accept and publication, **Awaiting destination** (§70.3).
   - **Review assignments (§65.10):** `proposal.assigned` (`from`, `to`, `reason`: `manual` | `start_review` | `import`) and `proposal.unassigned` (`from`, `reason`: `manual` | `ineligible`; no actor when the worker sweep clears it). The review target is audited as the existing `namespace.updated`. Reminders are **not** audited.
   - **Repository import (§64.10):** `proposal.import` once per submit (origin, ref, pinned commit, mode, per-outcome counts and slugs — never metadata text); each skill's own `proposal.created` (or publish) entry carries `importId`. Scans and AI drafts are **not audited**.
   - **Feedback survey (§36.11):** submissions, closes and first uses are **never audited** (an audit row would tie a person to an anonymous response). Audited: `settings.updated` for `survey_enabled` and `bug_reports_enabled` (§36.17), and **`survey.response_deleted`** (the admin; `before` = date, trigger, feature, segment, catalog version, answer count and text length — **never the text or a bug report's page path**). Bug reports (§36.17) are never audited either.
+  - **User activity overview (§76.8):** `user.overview_viewed` (the admin as actor, the person as target; at most once per admin, per person, per UTC day; never for the admin's own overview) and `user.overview_exported` (every export; row counts per section, **never content**). Opening the overview is the **one audited read**: every other read in skilly stays unaudited.
   - **Feature ideas (§60.10):** `idea.published`, `idea.rejected`, `idea.updated`, `idea.closed` (outcome, note, deleted vote count), `idea.marked_shipped`, `idea.deleted` (a snapshot of the deleted row, the reason, the deleted vote count), and `settings.updated` for `feature_ideas_enabled`. Submitting, editing or withdrawing an idea, votes and the two profile toggles are **not audited**.
 - **Read access (`/api/audit`):** Platform Admin → all; Namespace Admin → own namespace; **everyone else → 403** (the endpoint is admin-only). A regular user's view of *their own proposals' lifecycle* is surfaced on the proposal detail page, not through the audit-log endpoint — so the §4 matrix's "own proposals" cell is a proposal-detail capability, not audit-log access.
 - **Retention:** configurable, **default indefinite**. **SIEM export via syslog/stdout** (structured JSON).
@@ -1345,16 +1349,20 @@ owner's accept and publication, **Awaiting destination** (§70.3).
     independent and optional; the picked **local** day is resolved to UTC instants — From = start-of-day,
     To = **inclusive** end-of-day (`23:59:59.999` local) — and compared against `created_at`. With no
     date set, search/browse span all history.
+  - **Actor** (§76.10) — the page reads `?actor=<userId>` on load and shows a removable chip,
+    *Actor: \<name\>*, beside the other filters. It is an exact match on the row's actor. There is no
+    picker for it on the page: the chip arrives from a user's activity overview (§76.7) and can only
+    be removed.
   - **`✕ clear filters`** (catalog pattern) — shown only when any filter is active; resets action → All,
-    search → empty, From/To → empty (back to the default newest-100 view).
+    search → empty, From/To → empty, and removes the *Actor* chip (back to the default newest-100 view).
   - Filters are **view-only**: Trim and Verify-integrity operate on the full chain regardless, and the
     filter bar is kept visually separate from those admin actions.
   - **`GET /api/audit`** gains `q`, `from`, `to` (ISO) alongside the existing `action`, `namespaceId`,
-    `limit`, `offset`.
+    `limit`, `offset`, and `actor` (a user id; a value that is not a UUID answers **422**, §76.10).
 - **CSV export (`GET /api/audit/export`), platform admins ONLY** (namespace admins keep their
   in-app read scope but get no bulk-download button — a namespace admin exporting a CSV would
   otherwise be a quiet way to exfiltrate actor names/emails at scale). Honors the **same active
-  filters** as the on-screen list (action/search/date range) — export downloads exactly what's on
+  filters** as the on-screen list (action/search/date range/actor) — export downloads exactly what's on
   screen, unlike Trim/Verify which always act on the full chain regardless of filters. Capped at
   **`AUDIT_EXPORT_CAP` = 50,000 rows**, newest-first; a filtered set larger than the cap still
   downloads (the most recent 50,000), with `X-Total-Matching`/`X-Exported-Count` response headers
@@ -1923,6 +1931,7 @@ REST under `/api`, **session-authenticated** (Auth.js/Entra — there is **no PA
 **Administration**
 - `GET/POST /api/admin/namespaces` (+ `:id`), `GET/POST /api/admin/role-mappings` (+ `:id`) — platform-admin. `GET` returns each namespace's review target and live proposal counts, and `PATCH :id` accepts `reviewTargetDays` (§75.5).
 - `GET /api/admin/namespaces/:id/deletion` (the preflight) and `DELETE /api/admin/namespaces/:id` `{ confirmSlug, reason? }` — platform-admin; deletes an empty namespace (§72.9).
+- **User activity overview (§76.10):** `GET /api/admin/users/:id/overview` (identity, Account section and every count) and `GET /api/admin/users/:id/overview/:section?list=&offset=&limit=` (one page of one list); the first of either on a UTC day writes the once-a-day `user.overview_viewed`. Also `GET /api/admin/users/:id/overview/export` (the JSON file; writes `user.overview_exported`) — platform-admin, 404 for an unknown or erased id. `GET /api/audit` gains `actor=<userId>`, and `GET /api/users/:id/card` gains `erased`.
 - `GET /api/admin/users/online` (presence, §4), `GET /api/admin/users/search?q=`, `POST /api/admin/users/:id/erase` (GDPR, §4).
 - `PUT /api/admin/ai/prereview { enabled }` — the AI pre-review switch (§46.2, platform-admin); `GET /api/admin/ai` gains `prereview`.
 - `PUT /api/admin/ai/try { enabled }` — the Try skills switch (§61.8, platform-admin); `GET /api/admin/ai` gains `try`.
@@ -2292,6 +2301,7 @@ A lightweight quality signal layered on top of the catalog. Designed v1 to be **
 
 ### Moderation & notifications
 - **No moderation surface in v1** — users manage only their own rating. Admin-delete is a deliberately deferred, *audited* code path. Non-anonymous SSO identity + scalar-only (no abusive free-text) removes most of the abuse vector.
+- **Read by platform admins.** A platform admin can read the ratings a person gave on that person's activity overview (§76.4). Everyone else still sees only their own rating and the aggregate.
 - **No notifications** — ratings are silent, pull-only signal surfaced on the skill page.
 
 ### Lifecycle
@@ -3799,7 +3809,7 @@ other context stays flat.
 - **Proposal context:** see/post = **submitter ∪ namespace reviewers (platform/ns admin) ∪ target-skill maintainers**, checked **dynamically** (so it tracks admin-group changes). A non-member 404s (no leak, like the proposal itself). Threads are created **lazily** on the first message, by either side.
 - **Request context (§26):** see/post = **any authenticated user** — a skill request has no namespace or reviewers and is already org-visible to everyone, so its discussion is correspondingly open. The requester's own messages carry an **"Original Requester"** tag under their name (in both the request's Discussion card and the topbar messages window).
 - **Skill context:** see/post = **any authenticated user who can see the skill** — the discussion inherits the skill's own visibility exactly (invariant #3): an `org` skill's discussion is open to everyone signed in; a `namespace`-restricted skill's discussion is open only to that namespace's members/admins + platform admins. A non-viewer 404s with the skill. Threads are created **lazily** on the first message.
-- **Direct context:** access = **being one of the two participants**. A **"Reach out"** button on each maintainer card (skill detail page → Maintainers) get-or-creates the direct conversation with that maintainer and opens it in the messages menu (`POST /api/messages/direct {userId}`; not offered for yourself).
+- **Direct context:** access = **being one of the two participants**. A **"Reach out"** button on each maintainer card (skill detail page → Maintainers) get-or-creates the direct conversation with that maintainer and opens it in the messages menu (`POST /api/messages/direct {userId}`; not offered for yourself). A **platform admin** can additionally see, on a person's activity overview (§76), that a direct conversation exists, who its two participants are, and its message counts and dates. They can **never read a message**: no endpoint returns a direct message's body to anyone but its two participants.
 
 ### Lifecycle
 Postable while the proposal is open (proposed / under_review / changes_requested); **read-only once
@@ -4745,6 +4755,10 @@ Top to bottom, in a fixed max-width (~260px) card:
    your own card and when the person isn't followable (`followable: false`: paused, inactive,
    erased, unknown). Its state comes from the page-wide `/api/me/following` cache, so it always
    agrees with any other Follow button for the same person on the page.
+8. **Activity overview** — a link to the person's activity overview (`/admin/users/<id>`, §76),
+   shown to **platform admins only** (the viewer's role comes from `/api/me`, already loaded by
+   the app shell). It shows on an inactive person's card and on the viewer's own. Absent on an
+   erased tombstone's card (`erased: true`) and on a bubble whose id resolves to nothing.
 
 - **"No directory information."** When the block has **no rows at all** — all three directory
   fields empty, and no Visits or New user row (§67.4) — it collapses to that single muted line. A
@@ -4757,13 +4771,15 @@ Top to bottom, in a fixed max-width (~260px) card:
 
 ### Data & delivery
 - `GET /api/users/:id/card` → `{ userId, displayName, email, jobTitle, officeLocation, department,
-  lastSeen, online, achievementCount, achievementHero, followable, visitFrequency, newUser }`
+  lastSeen, online, achievementCount, achievementHero, followable, visitFrequency, newUser, erased }`
   (§31.5 — `number | null` and `boolean`; `followable` is viewer-independent, §35.4;
   `visitFrequency` is `"daily" | "weekly" | "monthly" | "rare" | "never" | null` and `newUser` a
   boolean, both viewer-independent, §67.4). **Any signed-in user** may call it for **any** user id (there is no per-user
   visibility model — invariant #7 governs *skills*); **401** unauthenticated, **404** for an unknown
   id. `online` is computed server-side against the fixed 5-minute window so the client never has to
   know the rule.
+- **`erased`** (boolean, viewer-independent) is true for an erased tombstone. The card uses it only
+  to leave the *Activity overview* row off (§76.7).
 - **Badges are not in the response.** `UserBubble` already holds the whole `/api/leaders` map for the
   page (§21) — the card reads the badges it already has, in memory, with no second request.
 - **Lazy, never on mount.** The fetch fires on the **same 300 ms hover-intent threshold that opens
@@ -6756,8 +6772,9 @@ not backfilled).
 - **Not audited.** Awards are personal, mechanical and high-volume relative to governance events —
   the same rule that keeps personal install tokens out of `audit_log` (§11). The toggle is audited
   as a setting.
-- **No admin surface** in v1 beyond the toggle: no revoke, no per-badge statistics, no manual
-  grant.
+- **No admin surface** beyond the toggle and one read-only list: a platform admin sees a person's
+  level and earned badges on that person's activity overview (§76.4), unless the person set
+  `achievements_hidden` (§76.6). No revoke, no per-badge statistics, no manual grant.
 
 ### 31.8 API surface
 
@@ -8175,7 +8192,9 @@ reaches them (invariant #3).
   someone you unfollow them. The same stance as watching a skill.
 - **What is private and what is public.**
   - **Private:** *who* follows *whom*. Only the follower sees their own list (§35.5). There is no
-    follower list anywhere, for the followee or for admins; there is no admin surface in v1.
+    follower list anywhere, for the followee or for admins. The only admin surface is a person's
+    activity overview (§76.4), which shows two numbers: how many people they follow and how many
+    follow them. It names no one.
   - **Public:** *how many* follow a person. The follower count appears on the leaderboard
     (§35.7), and the *Cult Following* milestone badge (§35.8) implies "at least 10". Both are
     aggregates only, like every other leaderboard number.
@@ -8430,7 +8449,8 @@ Two new catalog badges (the catalog grows from 20 to **22**):
 - **Invariant #1** is untouched: nothing in RBAC reads follows. **Invariant #3** is enforced at
   insert time by the §35.6 visibility gate. The leaderboard and badge surfaces expose per-person
   aggregates only, never a skill identity or a follower identity.
-- **No admin surface**, no follower lists and no per-follow statistics in v1.
+- **No follower lists** and no per-follow statistics. The only admin surface is the two follow
+  numbers on a person's activity overview (§76.4).
 
 ### 35.12 Tests (ship with the change — §16 discipline)
 - **Unit:**
@@ -13875,7 +13895,8 @@ catalog **from 31 to 33**:
   feature ideas I upvote"** (on by default; it stores the inverse in `idea_votes_hidden`), with the
   text *"Your picture appears among the people who upvoted an item on the Coming soon list.
   Hidden: your upvotes still count, but only you see your picture."* It applies **live** to every
-  vote of the user, past and future (decision 19).
+  vote of the user, past and future (decision 19). The user activity overview honors it too: a
+  platform admin sees no list and no number of that user's upvotes there (§76.6).
   Platform admins additionally get **"New feature ideas to review"** (`idea_notifications`) among
   their notification preferences. All three go through `PATCH /api/me` (`ideaAttributionHidden`,
   `ideaVotesHidden`, `ideaNotifications`) and are not audited.
@@ -17337,7 +17358,9 @@ Top to bottom. Each item is shown only to its audience, which is unchanged from 
 - **Active item.** While the group is open, the current page's item carries the active highlight
   and the header does not. Matching is by longest prefix: *Platform administration* lights only on
   `/admin` itself, never on Monitoring, Feature ideas or Search gaps, which live under `/admin/…`.
-  (Before the group, both `/admin` and the page under it lit up together.)
+  (Before the group, both `/admin` and the page under it lit up together.) One exception: on
+  `/admin/users/…`, the user activity overview (§76), *Platform administration* is the active
+  item. That page is reached from Administration and has no item of its own.
 - **Motion.** The items slide open or shut in about 150 ms and the chevron turns with them. With
   `prefers-reduced-motion: reduce`, both change at once. There is no slide when the group first
   appears on a page load: it shows in its starting state at once.
@@ -18662,3 +18685,392 @@ marks that card as last watched (§5), like every other control in it.
   - The redirect opens the Namespaces card and no particular namespace. The card's search finds
     one.
   - A platform admin who opens `/namespaces` sees a skeleton for a moment before the redirect.
+
+---
+
+## 76. User activity overview
+
+A platform admin can open one page per account that gathers what skilly holds about that person's
+activity: what they proposed, reviewed, posted, installed and maintain. The page is **read-only**
+and for **platform admins only**. It serves four jobs: preparing an offboarding, looking into
+reported misuse, answering a support question, and answering a person's request for the data held
+about them.
+
+skilly has no page for another person's profile. `/profile` is always the viewer's own, and the
+achievements hall (§31.5) is tied to achievements. The overview is therefore a new page under
+Administration, not a section of either.
+
+### 76.1 Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | One page per account, `/admin/users/[id]`, for **platform admins only**. Namespace admins get no scoped variant. | A person's activity crosses namespaces. A partial view would mislead. |
+| 2 | **Read-only.** The page adds no power. It links to the pages where the existing actions live. | Every moderation action already has its own rules and audit. |
+| 3 | **Active and inactive** accounts have an overview. An **erased** account answers 404. | Offboarding and investigations need leavers. Erasure must not be undone by gathering what remains. |
+| 4 | **Sections by category**, each with a count and its rows newest first. **All-time**, with no date filter. | Ownership is current state, and newest-first lists already answer *"what did they do lately?"* |
+| 5 | **Direct chats show counts and peers, never text.** | §24 keeps a direct conversation readable by its two participants only. Knowing who talked to whom tells an investigator whom to ask. |
+| 6 | **What a person hid stays hidden**, marked *Hidden by the user*: directory details, visit frequency, achievements and feature-idea upvotes. | The Profile toggles promise it, one of them for platform admins by name (§60.1 decision 19). |
+| 7 | **Follows are two numbers**, never names. | §35.1 promises that who follows whom is private, for admins too. |
+| 8 | Discussion comments and thread messages show **their first 140 characters** and a link to the thread. | A platform admin can already read every one of those threads. The excerpt saves opening each. |
+| 9 | **Never shown:** the skills a person viewed, their notifications, IP addresses, user agents, tokens and keys, install URLs, AI prompts, search queries, survey answers and bug reports. | Some are not stored per person at all. The rest say little about what the person did and much about the person. |
+| 10 | Opening an overview is **audited once per admin, per person, per UTC day**. Every export is audited. | The page is a sensitive read. This is a deliberate exception to *reads are never audited* (§11). |
+| 11 | **The export is a JSON file of what the page shows**, with every list complete. | It answers an access request under the same rules as the page. |
+| 12 | **Profile says so.** Every user's Profile carries a note that platform admins have this page, and what it leaves out. | People should not first hear of it from an admin. |
+| 13 | **Two ways in:** a link in the directory hover card, and a *User overview* card on the Administration page. No sidebar item. | Every avatar already opens the card. The search card reaches a leaver whose avatar is on no screen. |
+| 14 | An admin may open **their own** overview and **another platform admin's**. Opening their own is not audited. | No account is exempt. Looking at yourself is not a sensitive read. |
+
+### 76.2 Who can open it, and for whom
+
+- **Viewer.** A platform admin, resolved from SCIM groups (invariant #1). Anyone else sees the
+  *Platform admins only* empty state on the page and gets **403** from every endpoint (§76.10).
+- **Subject.** Any `users` row that is not erased, whether `active` or `inactive`.
+  - An **inactive** account shows the **Disabled** chip in the identity card. Everything else is
+    the same.
+  - An **erased** tombstone and an unknown id answer **404**. The role is checked first, so a
+    viewer who is not a platform admin gets 403 for every id and learns nothing about which exist.
+- **Invariant #3.** A platform admin can see every skill, so the page filters nothing by
+  visibility. Nothing on it reaches anyone else: there is no shared link, no notification and no
+  MCP tool.
+
+### 76.3 The page
+
+- **Head.** Eyebrow *Administration*, title *User overview.*
+- **Identity card.** The avatar bubble (with its hover card), the display name, the email as a
+  `mailto:` link, and the **Enabled** / **Disabled** status chip of the Delete User Info pickers
+  (§4). The shortcuts (§76.7) sit on its right, and wrap under it on a narrow screen.
+- **Stat strip.** Six numbers under the identity card: **Proposals**, **Reviews**, **Skills
+  maintained**, **Installs**, **Comments and messages** and **Direct chats**. Each one opens its
+  section and scrolls to it.
+- **Sections.** One collapsible card per row of §76.4, in that order, built on the Administration
+  page's collapsible card (§5).
+  - The header shows the title and the count.
+  - *Account* starts open. Every other section starts collapsed. The open state is **not
+    remembered**: each visit is about a different person.
+  - A section loads its rows when it is first opened. It shows 10, and **Show more** adds 25 at a
+    time. A section with several lists pages each list on its own.
+  - An empty section stays on the page and reads *None.* The page says what is absent as well as
+    what exists.
+  - A section that fails to load reads *Couldn't load this section.* with **Retry**. The other
+    sections are unaffected.
+- **Dates** go through the shared formatter: the viewer's timezone, the platform's style.
+- **Presence label.** While an admin is on the page, their last-seen page (§4) reads *User
+  overview*. It never names whose overview it is.
+- **Narrow screens.** The page works at 375 px. Rows stack their fields; nothing scrolls sideways.
+
+### 76.4 Sections
+
+| # | Section | Count in the header | Rows |
+|---|---|---|---|
+| 1 | **Account** | none | Status. Account created, first seen, last seen and last page (§4 presence). Visit frequency (§67). Job title, department and office (§28). Platform admin: yes or no. Each namespace role (admin or member) with the Entra group that grants it. Every SCIM group the person belongs to. Follows, as two numbers: *"Follows 12 people · followed by 30"* (§35). |
+| 2 | **Proposals** | proposals they submitted | Skill, namespace, proposed version, state and submitted date, linked to the proposal. A line above the rows breaks the count down by state. |
+| 3 | **Reviews** | review actions they took | From the audit log: start review, request changes, accept, reject, the owner-stage accept of a move (§70.3), a move to another namespace (§74), a scan or policy override, an assignment they made or removed. A decision the reviewer made **with an edit** says so. Each row has the proposal and the date. Above the rows: the **open proposals assigned to them now** (§65), each linked. |
+| 4 | **Skills** | skills they explicitly maintain | *Maintains*: skill, namespace, visibility, since. One line names the namespaces they administer: *"Also a maintainer of every skill in `ns-a` and `ns-b`, as namespace admin."* *Versions published*: skill, version, date. |
+| 5 | **Requests** | requests they posted or fulfilled | Title, state, date, and whether they posted it, fulfilled it or both. Linked to the request. |
+| 6 | **Feature ideas** | ideas they suggested | *Suggested*: title, state, date. *Upvoted*: the item's title and the vote's date. |
+| 7 | **Comments and messages** | the three lists together | *Skill discussion* (comments and replies), *Proposal threads* and *Request threads*. Each row: where it was posted, the date, the excerpt (§76.5) and a link to the thread. |
+| 8 | **Direct chats** | conversations with at least one message | One row per peer: avatar bubble, name, messages this person sent, messages they received, and the first and last message dates. Ordered by last message. No text, and no link into the conversation. |
+| 9 | **Installs** | personal installs and agent installs together | *Installed* (§23): skill, version, tool, created, expiry, state (active or inactive) and last fetch date. *Agent installs* (§69.7): skill, client, last sync. *Downloads* (`skill_downloads`, §3): skill and first download date. |
+| 10 | **Picks** | the four lists together | *Ratings* (§18): skill, stars, the version rated, date. *Watches*: skill, since. *Hypes* (§50): skill, date. *Collections* (§38): name, number of skills, created; linked to the collection's catalog view. |
+| 11 | **Achievements** | badges earned | The level, then each badge with its earned date (§31). A badge whose key the catalog no longer has is not counted or listed. |
+| 12 | **Integrations** | none | *MCP clients* (§29): client name, connected, last used, and the revoked date if any. *Keys*: three fixed lines, how many live marketplace tokens (§30.4) and agent keys (§69.5) the person holds, and whether they hold a usage key (§68.4). Numbers only. *AI use* (§40): per feature, the number of calls and the date of the last one. |
+| 13 | **Audit trail** | audit rows with them as actor | *Actions they took*: action, target, namespace, date. *Events about their account*: rows whose target is this user, such as provisioning, deactivation and reactivation (§49.7), and every time an admin opened or exported this overview (§76.8). *Actions they took* links to the Audit log filtered to the person (§76.7). |
+
+- **Skill names are links** to the skill page. A platform admin can open every skill, archived
+  ones included.
+- **Deleted subjects.** A thread deleted with its proposal, request or skill is gone with its
+  messages (§24), so nothing lists it. An audit row whose target no longer exists shows the target
+  id with no link.
+- **Other people in a row** (a chat peer, the admin who opened the overview) render as the rest of
+  the app renders them, tombstone label included.
+- **Reviews are bounded by audit retention.** Rows removed by an audit trim (§11) are not counted.
+  The section carries the line *"From the audit log."*
+- **Installs never show the install URL or the token**, and offer no *Show install URL* (§23). A
+  **system installation** has no owner, so no overview lists one.
+- **Plugin deliveries** (§21) are not listed. They are not installs the person chose.
+
+### 76.5 Excerpts
+
+- An excerpt is the **first 140 characters** of the message, after three steps:
+  1. each mention token becomes its label (`@Name`, `#ns/slug`);
+  2. markdown is left as typed, not rendered;
+  3. every run of whitespace, newlines included, becomes one space.
+- A longer message is cut at 140 characters and ends with *…*.
+- It renders as plain, escaped text.
+- A comment a moderator deleted is not listed, whether or not it left a tombstone in the thread
+  (§24).
+- **Direct messages have no excerpt.** The server never reads a direct message's body for this
+  page. It counts rows.
+
+### 76.6 Hidden by the user
+
+The overview honors the Profile toggles that hide something from other people.
+
+| Profile toggle | On the overview |
+|---|---|
+| *Hide my job title, office and department* (`directory_hidden`, §28) | Job title, department, office and visit frequency each read *Hidden by the user*. |
+| *Achievements visibility* set to hidden (`achievements_hidden`, §31) | The Achievements section has no count and one line: *Hidden by the user*. |
+| *Show me on feature ideas I upvote* set to Hidden (`idea_votes_hidden`, §60) | The *Upvoted* list has no rows and no number, and reads *Hidden by the user*. |
+
+- **Not affected:**
+  - *Show my name on feature ideas I suggest*: platform admins always see the proposer (§60.1
+    decision 8), so *Suggested* lists their ideas either way.
+  - *Hide me from the leaderboard*: the overview shows no leaderboard standing for anyone.
+  - *Allow others to follow me*: the two follow numbers are aggregates and show either way. The
+    follower count is already public on the leaderboard (§35.7).
+- **Platform switches.** While achievements (§31.7) or visits (§67.6) are switched off for the
+  platform, the Achievements section or the visit-frequency line reads *Switched off for the
+  platform.* Rows of every other feature show as stored, whatever its switch says.
+- **Hidden values never leave the server.** The response carries `{ "hidden": true }` in place of
+  the value.
+- **One rule for every viewer.** The export follows the same rules, and so does an admin's own
+  overview. The page shows what any platform admin sees about the account.
+
+### 76.7 Ways in, and shortcuts
+
+**Ways in.**
+
+- **The directory hover card (§28)** gains a last row, **Activity overview**, linking to
+  `/admin/users/<id>`. It is shown to **platform admins only**. It appears on an inactive person's
+  card and on the viewer's own. It is absent from an erased tombstone's card and from a bubble
+  whose id resolves to nothing.
+- **The Administration page** gains a **User overview** card (`cardId` `useroverview`), directly
+  above *Delete User Info*. It holds one picker, the same as *Find a user to delete* (§4): at least
+  3 characters, debounced, each result a card with the avatar, name, email and the Enabled /
+  Disabled chip. It finds active and inactive accounts, never an erased one. Choosing a person
+  opens their overview. The card's header has no summary.
+- **No sidebar item.** `/admin/users/…` is a group route (§71.4), so the Administration group
+  opens on it. *Platform administration* carries the active highlight there: the page is reached
+  from it and has no item of its own.
+
+**Shortcuts**, in the identity card:
+
+| Shortcut | What it does | Hidden when |
+|---|---|---|
+| **Reach out** | Opens the direct conversation with the person (§24), creating it if needed. | The overview is the viewer's own, or the account is inactive. |
+| **Audit log** | Opens `/audit?actor=<userId>` (§76.10). | never |
+| **Delete user info** | Opens `/admin?deleteUser=<userId>` (§76.10). | The overview is the viewer's own: an admin can't erase themselves (§4). |
+| **Export** | Downloads the JSON file (§76.9). | never |
+
+### 76.8 Audit
+
+- **`user.overview_viewed`**: the admin as actor, the person as target (`target_type` `user`,
+  `target_id` the user id), source `web`, no `before` and no `after`.
+  - It is written by the **first read** an admin makes of a person's overview on a UTC day: the
+    overview call or a section call, whichever comes first, and before anything is read. A section
+    endpoint called on its own returns the rows the page shows, so it leaves the same trace.
+  - Every later read that day writes nothing: opening the page again, loading a section,
+    *Show more*.
+  - A request that is refused (401, 403, 404) writes nothing.
+  - It is **not** written for the admin's own overview.
+  - The once-a-day rule is best effort. Two tabs opened in the same instant may write two rows. An
+    open is never left unrecorded.
+- **`user.overview_exported`**: one row for **every** export, the admin's own included, because a
+  file leaves skilly. `after` holds the number of rows per section. It never holds content.
+- Both rows appear in the subject's own *Events about their account* list (§76.4).
+- **The person is not notified**, and has no list of who opened their overview.
+- **Erasure** leaves these rows as they are (invariant #5). They keep the admin as actor and the
+  erased account's id as target.
+
+### 76.9 Export
+
+- **Export** downloads `GET /api/admin/users/:id/overview/export` as
+  `skilly-user-overview-<userId>-<YYYY-MM-DD>.json` (the UTC date). The file name carries the id,
+  never the name or the email.
+- **Shape:**
+  ```json
+  {
+    "exportedAt": "2026-11-20T10:15:00.000Z",
+    "exportedBy": { "userId": "…", "displayName": "…" },
+    "appVersion": "…",
+    "user": { "…": "the Account section" },
+    "sections": {
+      "proposals": { "total": 12, "lists": { "proposals": { "total": 12, "items": [] } } },
+      "messages": {
+        "total": 7,
+        "lists": {
+          "discussion": { "total": 4, "items": [] },
+          "proposals": { "total": 2, "items": [] },
+          "requests": { "total": 1, "items": [] }
+        }
+      }
+    }
+  }
+  ```
+- **One shape for every section:** `total` is the section's header count (`null` for
+  Integrations, which has none), and `lists` holds each of its lists by the name the section
+  endpoint uses (§76.10), each with its own `total` and `items`, and its `meta` where the page
+  shows a line above the rows.
+- **Every list is complete**, not paged. Rows carry the fields the page shows, the same excerpts
+  and the same hidden rules (`{ "hidden": true }`). Timestamps are UTC ISO strings.
+- **Cap.** A list longer than 10,000 rows is cut there and carries `"truncated": true`.
+- **Limit.** 10 exports per admin per hour, then **429**.
+- The button's hint reads *"Downloads everything on this page as a JSON file. Treat it as personal
+  data."*
+
+### 76.10 API
+
+Every endpoint under `/api/admin/users/:id/overview` answers **401** unauthenticated, **403** to
+anyone who is not a platform admin, and **404** for an unknown or erased id, checked in that order.
+
+- **`GET /api/admin/users/:id/overview`** returns the identity card, the Account section and every
+  header count:
+  `{ user: { userId, displayName, email, status, avatar, createdAt, firstSeen, lastSeen,
+  lastSeenPage, visitFrequency, jobTitle, department, officeLocation, isPlatformAdmin, roles:
+  [{ namespaceSlug, role, groupName }], groups: [name], follows: { following, followers } },
+  counts: { proposals, reviews, skills, requests, ideas, messages, directChats, installs, picks,
+  achievements, audit }, isSelf }`.
+  - A hidden value is `{ hidden: true }`. A switched-off one is `{ off: true }`.
+  - It writes the day's `user.overview_viewed` when no read has yet (§76.8).
+- **`GET /api/admin/users/:id/overview/:section?list=&offset=&limit=`** returns
+  `{ items, total, hasMore }`, plus `meta` where the page shows a line above the rows (the
+  proposals' count by state, the namespaces the person administers, the `heroAt` behind the level).
+  - `section` is one of `proposals`, `reviews`, `skills`, `requests`, `ideas`, `messages`,
+    `directChats`, `installs`, `picks`, `achievements`, `integrations`, `audit`.
+  - `list` picks a list inside a section. No `list` means the section's first:
+
+    | Section | Lists |
+    |---|---|
+    | `proposals` | `proposals` |
+    | `reviews` | `actions`, `assigned` |
+    | `skills` | `maintains`, `versions` |
+    | `requests` | `requests` |
+    | `ideas` | `suggested`, `upvoted` |
+    | `messages` | `discussion`, `proposals`, `requests` |
+    | `directChats` | `peers` |
+    | `installs` | `installed`, `agent`, `downloads` |
+    | `picks` | `ratings`, `watches`, `hypes`, `collections` |
+    | `achievements` | `badges` |
+    | `integrations` | `mcp`, `keys`, `ai` |
+    | `audit` | `actions`, `events` |
+
+  - A list that is hidden by the user or switched off answers
+    `{ items: [], total: null, hasMore: false }` with `hidden: true` or `off: true`. It is not
+    queried at all.
+  - An unknown `section` or `list` answers **404**. `limit` defaults to 10 and is capped at 100.
+  - Like the overview call, it writes the day's `user.overview_viewed` when no read has yet
+    (§76.8), so it can't be used to read a person's rows unrecorded.
+- **`GET /api/admin/users/:id/overview/export`** returns the file of §76.9 and writes
+  `user.overview_exported`.
+- **`GET /api/audit`** gains **`actor=<userId>`**: an exact match on the row's actor, one more
+  `AND` inside the caller's existing scope, so a namespace admin may use it within their
+  namespaces. A value that is not a UUID answers **422**. The Audit log page reads `?actor=` on
+  load and shows a removable chip, *Actor: \<name\>*, beside its filters. The audit export honors
+  it too.
+- **`GET /api/users/:id/card`** gains **`erased: boolean`**, viewer-independent like the rest of
+  the payload (§28). The hover card uses it to leave the *Activity overview* row off a tombstone.
+- **`/admin?deleteUser=<userId>`** is a page parameter, not an endpoint. The Administration page
+  opens the Delete User Info card, puts that person in *Find a user to delete*, and strips the
+  parameter from the URL. An unknown, erased or own id is ignored. Nothing is deleted until the
+  admin completes the typed confirmation (§4).
+- **`GET /api/admin/users/search`** gains **`id=<userId>`**: it returns that one account in the
+  picker's shape, `{ users: [one] }`, or `{ users: [] }` for an unknown, malformed or erased id.
+  The Administration page uses it for the parameter above. Platform admins only, as before.
+- **Migration 0115** adds the per-user indexes the section queries need, each only where no
+  existing index serves the lookup: `messages (author_id, created_at DESC)`,
+  `conversation_participants (user_id)`, `skill_versions (created_by, created_at DESC)`,
+  `ai_usage (user_id)`, `skill_downloads (user_id)`, and a partial index on
+  `audit_log (target_id, created_at DESC)` for rows whose `target_type` is `user` (the *Events
+  about their account* list). It adds no table and no column.
+- **Counts are computed live**, with no cache. The overview call runs them as indexed per-user
+  lookups in one round trip.
+- **No new setting or notification.** Two new audit actions (§76.8). **No MCP tool**: §29's
+  curated set is unchanged.
+
+### 76.11 The Profile note
+
+- **Where.** On `/profile`, directly under the identity card and above *Achievements*, as muted
+  text. Every user sees it, platform admins included. It is static: not a preference, and nothing
+  to save.
+- **Text.** *"Platform admins can open an activity overview of your account: your proposals,
+  reviews, comments, installs and the skills you maintain. For direct chats they see who you
+  talked to and how many messages, never the text. Directory details, achievements and
+  feature-idea upvotes you hide on this page stay hidden there too."*
+- `data-testid="profile-admin-overview-note"`.
+
+### 76.12 What changes in earlier sections
+
+| Section | Change |
+|---|---|
+| §4 permission matrix | A new row: opening and exporting a user's activity overview, platform admins only. |
+| §4 Delete user info | The page parameter `deleteUser`; an erased account's overview answers 404. |
+| §5 Administration cards | The **User overview** card. |
+| §11 | The two audit actions, the stated exception to *reads are never audited*, and the `actor` filter. |
+| §18 | A platform admin can read a person's ratings on their overview. |
+| §24 Access | A platform admin can see that a direct conversation exists, its two participants, its message counts and dates. Never a body. |
+| §28 | The *Activity overview* row and the `erased` field. |
+| §31.7, §35.1, §35.11 | *No admin surface* now reads *none beyond the overview*: achievements as a read-only list that honors the opt-out; follows as two numbers. |
+| §60.9 | The overview honors `idea_votes_hidden`. |
+| §71.4 | *Platform administration* is the active item on `/admin/users/…`. |
+
+### 76.13 Tests (ship with the change, §16 discipline)
+
+- **Unit** (shared and web):
+  - the excerpt helper: mention tokens become labels, whitespace collapses, the cut lands at 140
+    characters with *…*, a short message is returned whole;
+  - the hidden rules, as a pure helper: each of the three toggles and the two platform switches;
+  - the once-a-day decision: no row today writes one, a row today writes none, the admin's own
+    overview writes none;
+  - the section and list keys: every known key resolves, an unknown one is refused;
+  - the sidebar helper: `/admin/users/<id>` is a group route with *Platform administration*
+    active.
+- **Integration** (web + DB). Every assertion is scoped to the test's own users, never to
+  whole-table totals:
+  - the three endpoints answer **403** to a namespace admin and to a member, **404** for an
+    unknown id and for an erased account, and **200** for an inactive one;
+  - each header count matches the seeded rows, and each section returns them newest first with
+    `hasMore` paging;
+  - **direct chats**: the rows carry the peer and the two counts, and no response of any overview
+    endpoint contains a direct message's body;
+  - **hidden rules**: with each toggle set, the value is absent from the overview response, from
+    the section response and from the export;
+  - **follows**: two numbers, and no follower or followee id anywhere in the three responses;
+  - **audit**: the first open of a day writes `user.overview_viewed`, a second open writes none,
+    the admin's own overview writes none, a **section read made on its own** writes it too, a
+    refused request writes none, and every export writes `user.overview_exported` with row counts
+    and no content;
+  - **export**: the shape of §76.9, complete lists beyond one page, and no token, install URL, IP
+    address or user agent anywhere in the file;
+  - **`GET /api/audit?actor=`** narrows to that actor, stays inside a namespace admin's scope and
+    refuses a non-UUID with **422**;
+  - **`GET /api/users/:id/card`** returns `erased: true` for a tombstone.
+- **E2E** (as the platform-admin dev user):
+  - open the hover card of the bubble on Profile, follow **Activity overview**, and see the
+    identity card, the stat strip and the Account section (the viewer's own overview, so with no
+    *Reach out* and no *Delete user info*);
+  - open *Comments and messages* and see an excerpt that links to its thread;
+  - on Administration, find a person in the **User overview** card and land on their overview;
+  - **Audit log** lands on `/audit` with the *Actor* chip; **Delete user info** lands on `/admin`
+    with the card open and the person preselected;
+  - **Export** downloads a JSON file with a `sections` object;
+  - the Profile page shows the note.
+- **Accepted gap.** The dev sign-in provider signs in platform admins only (§16 item 18), so no
+  e2e spec checks that the hover card hides the row from other users. A unit test covers the
+  card's rule, and the integration tests cover the 403.
+
+### 76.14 Out of scope and accepted trade-offs
+
+- **Out of scope:**
+  - a self-service *download my data* for users, and a complete subject-access export. Both are
+    candidates for the *Coming soon* list (§60), not specified here;
+  - a date-range filter, and one merged timeline across sections;
+  - a list of all users. The picker and the hover card are the only ways in;
+  - acting from the page: revoking installs, removing a maintainer, deleting a comment;
+  - a view for namespace admins;
+  - a history, for the person, of who opened their overview;
+  - the skills a person viewed, their notifications, and any network identifier;
+  - CSV or PDF export, and an MCP tool.
+- **Accepted trade-offs:**
+  - **A chat peer is named without having been asked.** The overview of one person shows whom
+    they talked to. The Profile note tells every user so.
+  - **The export is not a complete GDPR record.** It holds excerpts, not full messages, and
+    leaves out whatever the page hides. An access request that needs more is answered outside
+    skilly.
+  - **An exported file is outside skilly's access control.** The audit row records who took it.
+    What happens to it afterwards is the admin's responsibility.
+  - **Reviews are only as old as the audit log.** A trim removes the oldest review actions from
+    the section.
+  - **The once-a-day audit row can double** under two simultaneous opens.
+  - **Counts are live.** An account with a very long history pays for its counts on every open.
+    The indexes of migration 0115 keep that to index scans.
+  - **An admin's own overview hides what they hid.** They see their hidden values on their own
+    Profile.

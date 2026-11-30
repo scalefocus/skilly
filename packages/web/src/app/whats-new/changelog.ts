@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "2.69.0",
+    date: "2026-11-30",
+    summary:
+      "Platform admins get a read-only activity overview for each account, opened from a person's hover card or the new User overview card on Administration, with a JSON export. It never shows the text of direct messages or anything you hide on Profile, and each opening is recorded in the audit log. Your Profile page now says so.",
+  },
+  {
     version: "2.68.0",
     date: "2026-11-20",
     summary:

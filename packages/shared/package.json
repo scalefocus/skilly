@@ -135,6 +135,10 @@
       "types": "./dist/visits.d.ts",
       "default": "./dist/visits.js"
     },
+    "./user-overview": {
+      "types": "./dist/user-overview.d.ts",
+      "default": "./dist/user-overview.js"
+    },
     "./survey": {
       "types": "./dist/survey.d.ts",
       "default": "./dist/survey.js"

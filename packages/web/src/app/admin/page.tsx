@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pill, EmptyState, LoadMoreSentinel, ScrollToTop, formatCount, Switch } from "../../components/ui";
+import { useRouter } from "next/navigation";
+import { Pill, EmptyState, LoadMoreSentinel, ScrollToTop, cachedGet, formatCount, Switch } from "../../components/ui";
 import { UserBubble } from "../../components/UserBubble";
 import { useDateFmt } from "../../components/DateFormat";
 import { readPref, writePref, adminCardPrefKey, removePref, PREF_ADMIN_LAST_CARD } from "../../lib/prefs";
@@ -51,7 +52,7 @@ const NS_PAGE = 100;
 // persists it per-card (localStorage), and drives Expand all / Collapse all. Cards start collapsed.
 const ADMIN_CARD_IDS = [
   "contribution", "duplicates", "upstreamreleases", "upload", "dateformat", "chatpoll", "installttl", "featuredcap", "departmentpopular",
-  "systembanner", "mcp", "ai", "email", "scim", "platformadmins", "maintenance", "deleteuser", "namespaces", "marketplaces",
+  "systembanner", "mcp", "ai", "email", "scim", "platformadmins", "maintenance", "useroverview", "deleteuser", "namespaces", "marketplaces",
   "achievements", "visits", "usageinsights", "hype", "featureideas", "search", "contentrisk", "policyrules", "policy",
 ] as const;
 type CardId = (typeof ADMIN_CARD_IDS)[number];
@@ -598,6 +599,26 @@ export default function AdminPage() {
   // Every card is collapsible (§5): collapsed by default, remembered per browser, driven by the
   // Expand all / Collapse all control below.
   const cards = useAdminCards();
+  // §76.10 `/admin?deleteUser=<userId>`: a user's activity overview hands a person to the Delete
+  // User Info card. Read in a mount EFFECT, never during render: on a client-side navigation the
+  // router updates the URL when it commits the new page, so `window.location` still names the
+  // previous page while this component first renders. The effect also sets the last-watched card,
+  // which the arrival below reads only once the data gate resolves — after this has run — so it
+  // opens, scrolls to and flashes that card.
+  const [deleteUserId, setDeleteUserId] = useState<string | null>(null);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const id = url.searchParams.get("deleteUser");
+    if (id === null) return;
+    if (!USER_ID_RE.test(id)) {
+      // Not a user id: ignored, and stripped so it doesn't linger in the address bar.
+      url.searchParams.delete("deleteUser");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      return;
+    }
+    writePref(PREF_ADMIN_LAST_CARD, "deleteuser");
+    setDeleteUserId(id);
+  }, []);
   // Last-watched card (§5): once the data gate resolves, auto-expand + scroll to + flash the card
   // the admin was last working in. Body interactions mark a card as watched via CardWatchContext.
   const lastWatched = useLastWatched({
@@ -916,8 +937,11 @@ export default function AdminPage() {
       {/* Maintenance / background jobs */}
       <MaintenanceCard open={cards.open.maintenance} onToggle={() => cards.toggle("maintenance")} />
 
+      {/* User overview (§76.7) — find a person and open their activity overview. */}
+      <UserOverviewCard open={cards.open.useroverview} onToggle={() => cards.toggle("useroverview")} />
+
       {/* Delete User Info */}
-      <DeleteUserInfo open={cards.open.deleteuser} onToggle={() => cards.toggle("deleteuser")} />
+      <DeleteUserInfo open={cards.open.deleteuser} onToggle={() => cards.toggle("deleteuser")} preselectId={deleteUserId} />
 
       {/* Namespaces — collapsible like every card (§5). The body stays mounted while collapsed, so
           loaded pages and the active search/filter survive a collapse (answer 3c). */}
@@ -1132,6 +1156,8 @@ function CreateNamespace({ onCreate, busy }: { onCreate: (b: { slug: string; dis
 
 interface PickedUser { userId: string; displayName: string; email: string; status: "active" | "inactive"; avatar: string | null }
 
+const USER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // Enabled/Disabled status chip for the user pickers (active = Enabled).
 function StatusChip({ status }: { status: "active" | "inactive" }) {
   const enabled = status === "active";
@@ -1325,9 +1351,29 @@ function SearchIndexLine() {
   );
 }
 
+// User overview (SKILLY_SPEC.md §76.7): one picker, the same as "Find a user to delete" — it finds
+// active and inactive accounts, never an erased one. Choosing a person opens their activity
+// overview; the card itself shows and changes nothing.
+function UserOverviewCard({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const router = useRouter();
+  return (
+    <CollapsibleCard cardId="useroverview" title="User overview" open={open} onToggle={onToggle}>
+      <p className="muted" style={{ fontSize: 13.5, marginBottom: 16 }}>
+        Open one person’s activity overview: what they proposed, reviewed, posted, installed and maintain. Read-only. Opening it is recorded in the audit log.
+      </p>
+      <div style={{ maxWidth: 520 }} data-testid="user-overview-picker">
+        <label style={label}>Find a user</label>
+        <UserPicker value={null} onChange={(u) => { if (u) router.push(`/admin/users/${u.userId}`); }} placeholder="Search by name or email…" />
+      </div>
+    </CollapsibleCard>
+  );
+}
+
 // Platform-admin GDPR erasure (SKILLY_SPEC.md §4): pick a user to delete (+ optional replacement
-// maintainer), confirm by typing their name, then POST the erase.
-function DeleteUserInfo({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+// maintainer), confirm by typing their name, then POST the erase. `preselectId` is the person a
+// user's activity overview handed over (`/admin?deleteUser=<id>`, §76.10): it only fills the
+// picker — the typed confirmation below is still required.
+function DeleteUserInfo({ open, onToggle, preselectId }: { open: boolean; onToggle: () => void; preselectId?: string | null }) {
   const [target, setTarget] = useState<PickedUser | null>(null);
   const [replacement, setReplacement] = useState<PickedUser | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -1356,6 +1402,28 @@ function DeleteUserInfo({ open, onToggle }: { open: boolean; onToggle: () => voi
   };
 
   const confirmReady = !!target && confirmText.trim() === target.displayName.trim();
+
+  // §76.10: put the handed-over person in "Find a user to delete", then strip the parameter so a
+  // refresh doesn't do it again. An unknown, erased or own id is ignored (an admin can't erase
+  // themselves, §4).
+  useEffect(() => {
+    if (!preselectId) return;
+    let live = true;
+    void (async () => {
+      try {
+        const [found, me] = await Promise.all([
+          fetch(`/api/admin/users/search?id=${encodeURIComponent(preselectId)}`).then((r) => (r.ok ? (r.json() as Promise<{ users: PickedUser[] }>) : { users: [] })),
+          cachedGet<{ userId?: string | null }>("/api/me").catch(() => ({ userId: null })),
+        ]);
+        const u = found.users?.[0];
+        if (live && u && u.userId !== me.userId) setTarget(u);
+      } catch { /* the picker simply stays empty */ }
+      const url = new URL(window.location.href);
+      url.searchParams.delete("deleteUser");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    })();
+    return () => { live = false; };
+  }, [preselectId]);
 
   return (
     <CollapsibleCard cardId="deleteuser" title="Delete User Info" open={open} onToggle={onToggle}>

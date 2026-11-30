@@ -45,6 +45,7 @@ export * from "./icon.js";
 export * from "./search.js";
 export * from "./follows.js";
 export * from "./visits.js";
+export * from "./user-overview.js";
 export * from "./discussion.js";
 export * from "./survey.js";
 export * from "./collections.js";

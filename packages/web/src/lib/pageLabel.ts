@@ -25,6 +25,8 @@ const STATIC_ROUTES: { prefix: string; label: string; exact?: boolean }[] = [
   { prefix: "/admin/ideas", label: "Feature ideas" }, // §60.5
   { prefix: "/admin/search-gaps", label: "Search gaps" }, // §62.7
   { prefix: "/admin/signing", label: "Signing" }, // §73.8
+  // §76: the page's name only — never whose overview it is (the label is shown to other admins).
+  { prefix: "/admin/users", label: "User overview" },
   { prefix: "/verify", label: "Verify files" }, // §73.7
   { prefix: "/quick-start", label: "Quick start" },
   { prefix: "/whats-new", label: "What's new" },

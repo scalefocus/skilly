@@ -37,6 +37,9 @@ export interface UserCard {
   visitFrequency: VisitFrequency | null;
   /** §67.3 — first visit within the last 30 days, active, not opted out, switch on. */
   newUser: boolean;
+  /** §76.10 — a GDPR tombstone. Viewer-independent; the card uses it only to leave the
+   *  platform admins' *Activity overview* row off (an erased account has no overview). */
+  erased: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -125,6 +128,7 @@ export async function getUserCard(userId: string): Promise<UserCard | null> {
     followable: r.followable === true,
     visitFrequency,
     newUser,
+    erased: r.erased_at !== null,
   };
 }
 

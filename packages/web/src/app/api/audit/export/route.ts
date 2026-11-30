@@ -4,7 +4,7 @@
 // a truncated export still downloads, with X-Total-Matching/X-Exported-Count headers so the UI
 // can warn the admin the range needs narrowing. SKILLY_SPEC.md §11.
 import { currentAccess } from "../../../../lib/guard";
-import { AUDIT_EXPORT_CAP, countAudit, exportAuditRows, type AuditView } from "../../../../lib/audit";
+import { AUDIT_EXPORT_CAP, countAudit, exportAuditRows, isAuditActorId, type AuditView } from "../../../../lib/audit";
 import { toCsv } from "../../../../lib/csv";
 
 export const dynamic = "force-dynamic";
@@ -15,11 +15,15 @@ export async function GET(req: Request) {
   if (!access.isPlatformAdmin) return Response.json({ error: "platform admin required" }, { status: 403 });
 
   const url = new URL(req.url);
+  // §76.10: the export honors the Actor chip like every other on-screen filter.
+  const actor = url.searchParams.get("actor") || undefined;
+  if (actor && !isAuditActorId(actor)) return Response.json({ error: "actor must be a user id" }, { status: 422 });
   const q = {
     action: url.searchParams.get("action") ?? undefined,
     q: url.searchParams.get("q") ?? undefined,
     from: url.searchParams.get("from") ?? undefined,
     to: url.searchParams.get("to") ?? undefined,
+    actor,
   };
   // A platform admin's export is always the full log — no namespace narrowing.
   const scope = { all: true, namespaceIds: [] as string[] };

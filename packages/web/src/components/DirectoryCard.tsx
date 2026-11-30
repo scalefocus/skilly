@@ -13,6 +13,7 @@ import { cachedGet } from "./ui";
 import { BADGE_META, badgeIcon, badgeLabel, type LeaderBadgeInfo } from "./leaderBadges";
 import { levelLabel } from "@skilly/shared/achievements";
 import { visitLabel, type VisitFrequency } from "@skilly/shared/visits";
+import { showOverviewLink } from "@skilly/shared/user-overview";
 import { FollowButton } from "./FollowButton";
 import { NewUserHat } from "./NewUserHat";
 
@@ -37,6 +38,8 @@ export interface UserCardData {
   visitFrequency?: VisitFrequency | null;
   /** §67.4 — the New user row (first 30 days). */
   newUser?: boolean;
+  /** §76.10 — a GDPR tombstone: no *Activity overview* row. */
+  erased?: boolean;
 }
 
 const OPEN_DELAY_MS = 300; // hover intent — a pointer crossing a dense table must not fire cards
@@ -53,6 +56,27 @@ const cardCache = new Map<string, UserCardData>();
 
 // Only one card is ever open (§28) — opening a second closes the first.
 let activeClose: (() => void) | null = null;
+
+// §76.7: the *Activity overview* row is for platform admins. The viewer's role comes from the
+// `/api/me` answer the app shell already loaded (`cachedGet` shares that request), and is kept for
+// the page session so re-opening a card never asks again. It only decides whether a LINK shows:
+// the page and its endpoints check the role themselves.
+let viewerIsPlatformAdmin: boolean | null = null;
+function usePlatformAdminViewer(): boolean {
+  const [isAdmin, setIsAdmin] = useState(viewerIsPlatformAdmin === true);
+  useEffect(() => {
+    if (viewerIsPlatformAdmin !== null) return;
+    let live = true;
+    cachedGet<{ isPlatformAdmin?: boolean }>("/api/me")
+      .then((me) => {
+        viewerIsPlatformAdmin = me.isPlatformAdmin === true;
+        if (live) setIsAdmin(viewerIsPlatformAdmin);
+      })
+      .catch(() => { /* signed out or offline: no row */ });
+    return () => { live = false; };
+  }, []);
+  return isAdmin;
+}
 
 /** Relative "active …" for the presence line. Unlike the admin online list (capped at hours by its
  *  window), a card can show someone last seen days or weeks ago. */
@@ -314,6 +338,7 @@ function DirectoryCardBody({
   const visits = data ? visitLabel(data.visitFrequency) : null;
   const newUser = data?.newUser === true;
   const hasRows = !!visits || newUser || lines.length > 0;
+  const overviewLink = showOverviewLink({ viewerIsPlatformAdmin: usePlatformAdminViewer(), card: data });
 
   return (
     <>
@@ -391,6 +416,13 @@ function DirectoryCardBody({
         <div className="dircard-follow">
           <FollowButton userId={data.userId} followable name={data.displayName} />
         </div>
+      ) : null}
+
+      {overviewLink && data ? (
+        // §76.7 — platform admins only, as the card's last row; never on an erased tombstone.
+        <a className="dircard-overview" href={`/admin/users/${data.userId}`} data-testid="dircard-overview">
+          Activity overview →
+        </a>
       ) : null}
     </>
   );
