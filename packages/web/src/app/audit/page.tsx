@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { downloadFile, EmptyState, LoadMoreSentinel, Pill, ScrollToTop, useApi } from "../../components/ui";
+import { cachedGet, downloadFile, EmptyState, LoadMoreSentinel, Pill, ScrollToTop, useApi } from "../../components/ui";
 import { useDateFmt } from "../../components/DateFormat";
 import { DateRangeFilter, dayStartIso, dayEndIso } from "../../components/DateRangeFilter";
 
@@ -36,6 +36,8 @@ const FILTERS = [
   { label: "Versions", value: "version." },
 ];
 
+const ACTOR_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default function AuditPage() {
   const fmt = useDateFmt();
   const [action, setAction] = useState("");
@@ -46,8 +48,35 @@ export default function AuditPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   useEffect(() => { const t = setTimeout(() => setQ(qInput.trim()), 300); return () => clearTimeout(t); }, [qInput]);
-  const filtersActive = !!action || !!q || !!from || !!to;
-  const clearFilters = () => { setAction(""); setQInput(""); setQ(""); setFrom(""); setTo(""); };
+  // The Actor chip (SKILLY_SPEC.md §11, §76.10): `?actor=<userId>` narrows the log to one person's
+  // actions. It arrives from a user's activity overview; the page has no picker for it, only the
+  // chip's ✕. Read after mount (never during render, so the server and client markup agree), and
+  // the first load waits for it so the unfiltered log never flashes first.
+  const [actor, setActor] = useState<string | null>(null);
+  const [actorName, setActorName] = useState<string | null>(null);
+  const [actorRead, setActorRead] = useState(false);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("actor");
+    if (id && ACTOR_ID_RE.test(id)) setActor(id);
+    setActorRead(true);
+  }, []);
+  useEffect(() => {
+    setActorName(null);
+    if (!actor) return;
+    let live = true;
+    cachedGet<{ displayName: string }>(`/api/users/${actor}/card`)
+      .then((c) => { if (live) setActorName(c.displayName); })
+      .catch(() => { /* an unknown id still filters; the chip then shows the id */ });
+    return () => { live = false; };
+  }, [actor]);
+  const removeActor = () => {
+    setActor(null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("actor");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  };
+  const filtersActive = !!action || !!q || !!from || !!to || !!actor;
+  const clearFilters = () => { setAction(""); setQInput(""); setQ(""); setFrom(""); setTo(""); if (actor) removeActor(); };
   // Infinite scroll: newest-first pages of 100, accumulated; a filter change resets the list.
   const [items, setItems] = useState<AuditView[]>([]);
   const [hasMore, setHasMore] = useState(true);
@@ -71,6 +100,7 @@ export default function AuditPage() {
       if (q) qs.set("q", q);
       if (from) qs.set("from", dayStartIso(from));
       if (to) qs.set("to", dayEndIso(to));
+      if (actor) qs.set("actor", actor);
       const r = await fetch(`/api/audit?${qs}`);
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `Request failed (${r.status})`);
       const j = (await r.json()) as { items: AuditView[] };
@@ -82,13 +112,14 @@ export default function AuditPage() {
     } finally {
       setLoading(false);
     }
-  }, [action, q, from, to]);
+  }, [action, q, from, to, actor]);
 
   useEffect(() => {
+    if (!actorRead) return; // wait for `?actor=` (above)
     setItems([]);
     setHasMore(true);
     void loadPage(0, true);
-  }, [loadPage]);
+  }, [loadPage, actorRead]);
 
   const runVerify = async () => {
     setVerify(null); setVerifyMsg(null);
@@ -108,6 +139,7 @@ export default function AuditPage() {
       if (q) qs.set("q", q);
       if (from) qs.set("from", dayStartIso(from));
       if (to) qs.set("to", dayEndIso(to));
+      if (actor) qs.set("actor", actor);
       const { total, exported } = await downloadFile(`/api/audit/export?${qs}`);
       if (total > exported) {
         setExportMsg({ kind: "ok", text: `Exported the most recent ${exported.toLocaleString()} of ${total.toLocaleString()} matching entries — narrow the date range to get the rest.` });
@@ -167,6 +199,12 @@ export default function AuditPage() {
           <input value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="Search action, target, namespace, or actor…" aria-label="Search audit log" />
         </div>
         <DateRangeFilter from={from} to={to} onChange={({ from: f, to: t }) => { setFrom(f); setTo(t); }} />
+        {actor && (
+          <span className="pill pill-accent" data-testid="audit-actor-chip" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span>Actor: {actorName ?? `${actor.slice(0, 8)}…`}</span>
+            <button type="button" className="btn-ghost" style={{ padding: 0, lineHeight: 1 }} onClick={removeActor} aria-label="Remove the actor filter" title="Remove the actor filter">✕</button>
+          </span>
+        )}
         {filtersActive && (
           <button className="btn-ghost mono" style={{ fontSize: 12 }} onClick={clearFilters}>✕ clear filters</button>
         )}

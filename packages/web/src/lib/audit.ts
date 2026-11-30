@@ -77,9 +77,19 @@ export interface AuditQuery {
   /** inclusive date range on created_at (ISO instants); each end optional */
   from?: string;
   to?: string;
+  /** exact match on the row's actor (a user id) — the *Actor* chip (§11, §76.10). The route
+   *  validates it with `isAuditActorId`; it is one more AND inside the caller's scope. */
+  actor?: string;
   limit?: number;
   /** pagination offset for the viewer's infinite scroll (newest-first pages) */
   offset?: number;
+}
+
+const AUDIT_ACTOR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Whether an `actor=` query value is a user id. Anything else answers 422 (§76.10). */
+export function isAuditActorId(v: string): boolean {
+  return AUDIT_ACTOR_RE.test(v);
 }
 
 /**
@@ -124,6 +134,12 @@ function auditFilter(scope: AuditScope, q: AuditQuery): { where: string[]; param
   if (q.to) {
     params.push(q.to);
     where.push(`a.created_at <= $${params.length}`);
+  }
+  // The Actor chip (§76.10): exact, and only ever an additional AND — a namespace admin still
+  // sees nothing outside the namespaces they administer.
+  if (q.actor) {
+    params.push(q.actor);
+    where.push(`a.actor_user_id = $${params.length}::uuid`);
   }
   return { where, params, empty: false };
 }

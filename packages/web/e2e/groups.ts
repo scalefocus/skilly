@@ -61,7 +61,12 @@ export const GROUPS: Readonly<Record<string, { shares: string; specs: readonly s
   },
   discussion: {
     shares: "discussion threads on the seeded skills",
-    specs: ["discussion-replies.spec.ts", "mentions.spec.ts", "skill-discussion.spec.ts"],
+    specs: [
+      "discussion-replies.spec.ts",
+      "mentions.spec.ts",
+      "skill-discussion.spec.ts",
+      "user-overview.spec.ts", // posts a probe comment on the seeded global/pdf-tools thread (§76)
+    ],
   },
   installs: {
     shares: "the seeded skills' install counts and the install leaderboard",

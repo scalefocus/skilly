@@ -751,13 +751,21 @@ function ProfileInner() {
         <h1 className="page-title">Profile.</h1>
       </div>
 
-      <section className="card card-pad reveal" style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 30 }}>
+      <section className="card card-pad reveal" style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 12 }}>
         <UserBubble name={name} avatar={image} userId={me?.userId} size={52} />
         <div className="profile-id" style={{ minWidth: 0 }}>
           <div style={{ fontSize: 18, fontWeight: 600 }} title={name}>{name}</div>
           {email && <div className="muted mono" style={{ fontSize: 13 }} title={email}>{email}</div>}
         </div>
       </section>
+
+      {/* §76.11 — every user is told that platform admins have an activity overview of their
+          account, and what it leaves out. Static: not a preference, nothing to save. */}
+      <p className="muted reveal" style={{ fontSize: 12.5, lineHeight: 1.6, margin: "0 4px 30px" }} data-testid="profile-admin-overview-note">
+        Platform admins can open an activity overview of your account: your proposals, reviews, comments, installs and the skills you maintain.
+        For direct chats they see who you talked to and how many messages, never the text.
+        Directory details, achievements and feature-idea upvotes you hide on this page stay hidden there too.
+      </p>
 
       <AchievementsCard />
 
