@@ -809,8 +809,58 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
 - A **single common top-level wrapper directory is stripped** on extraction (so a bundle
   zipped as `pdf-tools/SKILL.md` normalizes to `SKILL.md` at root).
 - Top-level `SKILL.md` with YAML frontmatter: `name` (required, **must match skill slug**), `description` (required), plus `category`, `tool/harness`, `usage_examples`, `version`. Optional `scripts/`, `references/`, `assets/`.
+- **Reading the frontmatter.** One reader, `parseFrontmatter` in `@skilly/shared`, serves every
+  place that needs a `SKILL.md` field as text: blocking validation, the repository-import scan
+  (§64.3), icon detection (§33), the AI-drafted quality improvements (§44) and the AI pre-review's
+  `allowed-tools` (§46). It is a hand-written, dependency-free reader of the YAML forms skill
+  authors write, not a YAML parser. It returns **top-level keys as strings** and never converts a
+  type (`version: 1.10` stays `1.10`). The quality scanner (§41) keeps its own structural reader,
+  because its rules need nested values and line numbers.
+  - **The block.** A leading UTF-8 byte-order mark is ignored. It stays the advisory quality
+    finding FM-001 (§41.2) and is never a reason to reject. The text must then open with a `---`
+    line, and the block ends before the first later line that begins with `---`: the delimiter
+    rule the `skills` installer applies. With no block there are no fields.
+  - **Top-level keys only.** A key is read only from a line that starts in **column 0** and has
+    the form `key:`, with `key` matching `[A-Za-z0-9_-]+` (spaces may come before the colon). An **indented** line (leading space or
+    tab) is never a key: it belongs to the value above it, whether that is a nested mapping, a
+    list, a block scalar or a wrapped value. So `metadata.name`, `metadata.version` or a `Note:`
+    line inside a description can neither stand in for a top-level field nor overwrite one. Blank
+    lines and comment lines (first non-blank character `#`) are skipped. When a key repeats, the
+    last one wins.
+  - **Block scalars.** A value of `|` or `>` opens a block. The indicator may carry a chomping
+    sign (`+` or `-`) and an indentation digit, in either order, and a trailing comment. The block
+    is the following lines up to the next non-blank line in column 0. The indentation of its first
+    non-blank line (or the digit, when given) is removed from every line. `|` keeps the line
+    breaks. `>` joins consecutive lines with one space and turns each blank line into a line
+    break. Leading and trailing blank lines are dropped whatever the chomping sign. An empty block
+    is the empty string, so a required field written that way is **missing**.
+  - **Quoted values.** A value that opens with `'` or `"` runs to its closing quote. Inside single
+    quotes `''` is one `'`; inside double quotes `\"` is `"` and `\\` is `\`, and any other
+    backslash sequence is kept as written. Whitespace or a comment may follow the closing quote. A
+    quoted value may wrap onto the following indented lines, folded like a plain value. A value
+    whose quote never closes, or with other text after the closing quote, is kept exactly as
+    written, quotes included.
+  - **Plain values.** Anything else. A trailing comment (whitespace, then `#`, to the end of the
+    line) is removed, as YAML does: `description: Triage issue #123` reads `Triage issue`, and
+    quoting the value keeps the rest. A non-empty plain value may **wrap** onto the following
+    indented lines: each loses its own trailing comment, is trimmed, and is joined with one space,
+    a blank line becoming a line break. An **empty** plain value (`metadata:`) means a nested
+    mapping or a list follows: the key reads as the empty string and its indented lines are
+    skipped.
+  - **Accepted limits.** These are read differently from YAML, on purpose: a quoted key
+    (`"name": x`) is not recognised; `key:value` with no space after the colon is still read as a
+    key; a flow collection (`[a, b]`, `{a: b}`) is returned as its text; anchors, aliases and tags
+    are not interpreted (FM-005 and FM-007 report them, §41.2); a more-indented line inside a `>`
+    block is folded like any other.
+  - **Cost.** One pass over the lines, with no backtracking pattern over author-controlled text
+    (the `js/polynomial-redos` class, §22). Time is linear in the size of `SKILL.md`.
+  - **Tests (ship with the change).** A unit test per rule above; the three inputs of issue 280
+    (a block-scalar description with a `Note:` line, a nested `metadata.name`, a leading
+    byte-order mark); a linear-time guard on a large nested and block-scalar frontmatter; the
+    byte-order mark on the repository-import path; and a worker test that a stored version passing
+    only the earlier reader is still published.
 - **Optional icon (§33).** The frontmatter may carry **`icon`**: either a **relative path inside the bundle** (e.g. `assets/logo.png` — no URLs, nothing is fetched) or a **single emoji**. Absent that, a root-level **`icon.png`** (also `.jpg` / `.jpeg` / `.webp`) is auto-detected. Accepted image formats are **PNG, JPEG, WebP by magic bytes** — SVG (script-capable) and GIF are refused; source ≤ **512 KB**, shorter side ≥ 64 px, longer side ≤ 4096 px. A bundle-borne icon is **normalized** at ingest (centre-cropped to square, resized to **256×256**, re-encoded as PNG with metadata stripped) and stored content-addressed in `skill_icons`. An `icon` that is unresolvable, oversize or in an unsupported format is a **soft warning**, never a rejection — the icon is optional and resolution simply falls through to the next rung (§33). The same detection runs on **Pointer mirrors** in the worker at mirror time.
-- **Hard validation (blocking):** frontmatter schema + required fields + name==slug + **safe entry paths** (next bullet).
+- **Hard validation (blocking):** frontmatter schema + required fields + name==slug + **safe entry paths** (next bullet). A required field is a **top-level** key whose value, read as above (*Reading the frontmatter*), is not empty, and `name` is compared with the slug as read.
 - **Safe entry paths (blocking).** Every file path in the extracted bundle must be a plain,
   bundle-relative path: non-empty; **no control bytes (`0x00`–`0x1f`, `0x7f`)** — so no newline,
   tab or NUL; **no backslash**; **no leading `/`**; and no empty, `.` or `..` segment (a `..`
@@ -822,6 +872,19 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   extractors still drop symlinks/links/devices and junk entries first; the path rule is what makes
   the *names* of the remaining entries safe for the git tree writer (§6 *Serving architecture*,
   §22).
+- **A reader change never re-judges a stored version.** Ingest applies the current reader only:
+  the hosted upload, the MCP inline upload, the pointer mirror and the repository-import scan. The
+  worker's **publish re-validation** (the publish sweep and the reprovision/self-heal sweep) reads
+  an artifact that was already accepted, so its frontmatter check passes when the version
+  satisfies the current reader **or** the **earlier reader**, the one *Reading the frontmatter*
+  replaced. That earlier reader took every line as a candidate key, indented or not, and took a
+  value as the rest of its line with one leading and one trailing quote removed. The other
+  blocking checks there are unchanged: a top-level `SKILL.md`, safe entry paths, the size cap and
+  the binary denylist. So a version accepted under the earlier reading (one whose `description`
+  exists only under `metadata`, say) is still published and still self-heals, while the same file
+  uploaded as a **new** version is rejected. The files a tag serves do not change either:
+  `name: <slug>` is ensured exactly as before (§73), so a re-synthesized tag stays byte-identical
+  to the one first published.
 - **Limits:** **~200 MB bundle cap by default, configurable platform-wide** (admin setting `max_bundle_bytes`: 100 KB / 1 MB / 10 MB / 50 MB / 100 MB / 200 MB / 1 GB; §13). The configured cap is the **single source of truth honored at every stage** — upload, publish re-validation, pointer mirror, pre-scan/refresh, and the download/readme/file-browser extract — via a shared `bundleContentCap(maxBytes)` (the cap with a ≥20 MB decompression-headroom floor). So a bundle accepted at upload can never be rejected by a stricter default later (the web tier reads the setting directly; the worker reads it from `platform_settings`). **Large-upload caveats:** the web tier buffers the whole upload in memory, and **ClamAV's `clamd` refuses streams over its `StreamMaxLength`** — so for the larger tiers (200 MB / 1 GB) raise `clamd`'s `StreamMaxLength` (and web/worker memory) accordingly, or AV will error on oversized bundles (deployment manual). **Block executables/binaries** via a **denylist** of known binary extensions (`exe, dll, so, dylib, bin, o, a, class, jar, msi, apk, dmg, deb, rpm`) — any other extension passes (block-by-exclusion, not a strict text allowlist).
 - **Oversize rejection UX (HTTP 413).** The upload route rejects an over-cap body with **413** and
   an error message quoting the configured cap ("the bundle is bigger than the allowed size of
@@ -15303,7 +15366,10 @@ Fields, top to bottom:
   (`no_name`, `no_description`, `invalid_name`), then `exists`.
 - **Frontmatter.** Only the returned `SKILL.md` blobs are fetched (a sparse checkout of `SKILL.md`
   files, with symlinks checked out as plain files), each read up to 64 KB as a regular file, and
-  parsed with the shared `parseFrontmatter`. Nothing else is read.
+  parsed with the shared `parseFrontmatter` (§6 *Reading the frontmatter*). So a leading
+  byte-order mark does not hide the fields, a multi-line `description` (a `|` or `>` block, or a
+  wrapped value) comes back whole as one string, and a key nested under `metadata` is not mistaken
+  for `name`, `description` or `version`. Nothing else is read.
 - **Last changed.** One walk of the fetched history (`--name-only --no-renames`) keeps, for each
   skill folder, the newest commit date that touched a path inside it. Prefixes match on whole
   segments, so `skills/pdf` never matches `skills/pdf-tools`. A folder that wasn't touched within the

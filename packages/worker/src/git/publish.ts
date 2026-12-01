@@ -4,7 +4,7 @@
 // point `main` at it. Idempotent: an already-existing tag is treated as published.
 // SKILLY_SPEC.md §6, §7, §16 (Phase 2 step 6/7).
 import type { Pool } from "pg";
-import { resolveLatest, validateBundle, versionTag, bundleContentCap, fanOutToFollowers } from "@skilly/shared";
+import { resolveLatest, versionTag, bundleContentCap, fanOutToFollowers } from "@skilly/shared";
 import { getMaxBundleBytes } from "../settings.js";
 import type { ArtifactStore } from "../storage/objectStore.js";
 import { repoPath } from "./repoStore.js";
@@ -13,7 +13,7 @@ import { ensureMain, loadDeprecationState, readRefFs } from "./mainRef.js";
 import type { SkillFile } from "./synth.js";
 import { fillSearchText } from "../searchIndex.js";
 import { verifyArtifactIntegrity } from "./integrity.js";
-import { servedFilesFromArtifact } from "./servedFiles.js";
+import { servedFilesFromArtifact, revalidateServedFiles } from "./servedFiles.js";
 import type { Signer } from "../signing/key.js";
 import { deprecationHintSigner, insertAttestation, loadVersionIdentity } from "../signing/attest.js";
 
@@ -110,7 +110,7 @@ export async function publishPendingVersions(pool: Pool, deps: PublishDeps): Pro
       // see findings pre-accept. Here we only re-run BLOCKING validation as a safety net —
       // a malformed bundle is never synthesized (left git_published=false so it surfaces
       // as unpublished).
-      const validation = validateBundle(files, { skillSlug: row.skill_slug, maxBytes: cap });
+      const validation = revalidateServedFiles(files, row.skill_slug, cap);
       if (!validation.ok) {
         console.error(JSON.stringify({ level: "warn", msg: "validation failed; skipping", versionId: row.id, errors: validation.errors }));
         continue;
@@ -331,7 +331,7 @@ export async function reprovisionMissingRepos(pool: Pool, deps: PublishDeps): Pr
         // The same served files the publish sweep tagged (`name` ensured), so the re-synthesized tag
         // is byte-identical to the original and still matches its signed statement (§73).
         const files = await servedFilesFromArtifact(bytes, row.skill_slug, cap);
-        const validation = validateBundle(files, { skillSlug: row.skill_slug, maxBytes: cap });
+        const validation = revalidateServedFiles(files, row.skill_slug, cap);
         if (!validation.ok) {
           unhealable.add(row.id); // a malformed stored bundle won't fix itself; stop retrying
           console.error(JSON.stringify({ level: "warn", msg: "reprovision: validation failed; giving up", versionId: row.id, errors: validation.errors }));
