@@ -12,7 +12,30 @@
 // Both documents are SELF-CONTAINED: no scripts, no external resources, inline styles only, and
 // they still work with the styles blocked. That is what keeps them independent of whatever policy
 // the response ends up carrying. Pure — no DB, no `next/*` — so it runs under `node --test`.
-import { REFUSED_REDIRECT_SCHEMES } from "@skilly/shared";
+import { REFUSED_REDIRECT_SCHEMES, consentDestination } from "@skilly/shared";
+
+/** What the consent screen says about the client (§77.6). */
+export interface ConsentScreenModel {
+  /** The approved name: an admin typed it, or accepted it from the identity document. */
+  clientName: string;
+  /** Where the browser returns after the user answers. */
+  destination: string;
+  vouch: string;
+}
+
+/**
+ * The consent screen's facts about a client. `destination` is taken from THIS REQUEST's return
+ * address — never from another address the client holds, and never from anything the client
+ * declared about itself. The screen used to show the client's self-declared `client_uri`, or the
+ * host of its FIRST registered address; neither is necessarily where the code is sent.
+ */
+export function consentScreenModel(client: { clientName: string }, request: { redirectUri: string }): ConsentScreenModel {
+  return {
+    clientName: client.clientName,
+    destination: consentDestination(request.redirectUri),
+    vouch: "Approved for this registry by its administrators.",
+  };
+}
 
 export function escapeHtml(s: string): string {
   return s
@@ -162,6 +185,19 @@ export const CONSENT_FAILURES = {
 } as const satisfies Record<string, { status: number; message: string }>;
 
 export type ConsentFailure = keyof typeof CONSENT_FAILURES;
+
+/**
+ * Why the client read back at submit may not be handed a browser, or null when it may (§77.6).
+ * The client is re-read because an admin may have blocked or deleted it while the screen was open.
+ * One that is NOT APPROVED gets the "no longer registered" page: /oauth/authorize refuses such a
+ * client before it ever renders the form, so the UI offers no way here — this is defence in depth.
+ */
+export function consentClientFailure(client: { blocked: boolean; approved: boolean } | null): ConsentFailure | null {
+  if (!client) return "unknownClient";
+  if (client.blocked) return "blockedClient";
+  if (!client.approved) return "unknownClient";
+  return null;
+}
 
 /** The consent error page: the reason, and a way back into skilly. It never sends anyone to a client. */
 export function buildConsentErrorPage(message: string): string {

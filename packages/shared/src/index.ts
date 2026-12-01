@@ -35,6 +35,7 @@ export * from "./namespace-delete.js";
 export * from "./installs.js";
 export * from "./remote-refs.js";
 export * from "./oauth.js";
+export * from "./mcp-clients.js";
 export * from "./mcp.js";
 export * from "./plugin-marketplace.js";
 export * from "./category.js";

@@ -18,6 +18,7 @@ import {
   CONSENT_FAILURES,
   buildConsentErrorPage,
   buildHandoffPage,
+  consentClientFailure,
   consentPageResponse,
   isSafeHandoffTarget,
   type ConsentFailure,
@@ -58,12 +59,13 @@ export async function POST(req: Request) {
   const pending = await takeAuthorizeRequest(requestId, access.userId);
   if (!pending) return fail("expired");
 
-  // Re-read the client at submit time: an admin may have blocked or removed it while the screen was
+  // Re-read the client at submit time: an admin may have blocked or deleted it while the screen was
   // open. Checked for a decline too — the hand-off page names the client, and a blocked client is
   // not handed a browser either way.
   const client = await findClient(pending.clientId);
-  if (!client) return fail("unknownClient");
-  if (client.blocked) return fail("blockedClient");
+  // Deleted, blocked, or (§77.6) not approved: none of them is handed a browser, let alone a code.
+  const refused = consentClientFailure(client);
+  if (refused || !client) return fail(refused ?? "unknownClient");
   // A target registration would refuse (§49.5) is never rendered — and never earns a code.
   if (!isSafeHandoffTarget(pending.request.redirectUri)) return fail("unknownClient");
 

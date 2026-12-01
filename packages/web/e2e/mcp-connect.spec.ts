@@ -1,56 +1,51 @@
-// e2e: the §29 MCP connect flow — Dynamic Client Registration → authorize → consent → a
-// single-use authorization code, plus the /mcp-server page and the admin card.
+// e2e: the §29 MCP connect flow — an approved client → authorize → consent → a single-use
+// authorization code, plus the /mcp-server page and the admin card.
+//
+// §77: nothing registers itself. `/oauth/register` is retired (410), and a client exists only
+// because a platform admin approved it — so this spec creates its clients the way an admin does,
+// through POST /api/admin/mcp/clients, and deletes them when it is done.
 //
 // DOCUMENTED BOUNDARY: the token endpoint and the MCP endpoint itself live on the WORKER (§29
 // "Shape & placement"), and this suite runs against the web dev server only. So this spec covers
-// everything web owns — registration, the consent screen's contents and both of its outcomes, the
+// everything web owns — client approval, the consent screen's contents and both of its outcomes, the
 // Connections list, and revocation — and stops at the hand-off carrying the code. The worker half
 // (code exchange, PKCE verification, refresh rotation, reuse detection, every tool and resource
-// read) is covered by the worker's own integration suites (packages/worker/src/mcp/*.test.ts).
+// read, and the server metadata) is covered by the worker's own integration suites
+// (packages/worker/src/mcp/*.test.ts, packages/worker/src/integration/mcpApprovedClients.test.ts).
 import { test, expect, devSignIn } from "./fixtures";
-import { reloadReady } from "./helpers/ready";
+import { acceptNextDialog, gotoReady, reloadReady } from "./helpers/ready";
 
 const REDIRECT = "http://127.0.0.1:8976/callback";
 // A fixed, valid PKCE pair — S256 is mandatory (OAuth 2.1) and the challenge is checked on the
 // worker, so the e2e only needs a well-formed one.
 const CODE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
-type RegisteredClient = { client_id: string; token_endpoint_auth_method: string };
+type Page = import("@playwright/test").Page;
+/** A client as POST /api/admin/mcp/clients returns it (§77.12). */
+type ApprovedClient = { id: string; clientId: string; clientName: string; source: string };
 
-// THE REGISTRATION BUDGET. POST /oauth/register allows 10 requests a minute per client IP
-// (oauth/register/route.ts), and the e2e stack sets no TRUST_PROXY, so every caller here shares ONE
-// bucket (§22 Rate limiting, §49.9). The limiter counts refused registrations too. A fast CI agent
-// runs this whole file inside a single window, so an 11th POST is a 429 — and so is its retry,
-// which lands in the same window. Two rules keep the file under the limit:
-//   1. a test that only needs "some registered client" to look at the authorize page takes
-//      sharedClient() below; only a test that looks its connection up BY NAME registers its own;
-//   2. registerClient() waits a 429 out, so a rerun inside the same minute (a Playwright retry, two
-//      local runs back to back) is slower, never red.
-async function registerClient(page: import("@playwright/test").Page, name = "e2e MCP client"): Promise<RegisteredClient> {
-  const post = () =>
-    page.request.post("/oauth/register", {
-      data: { client_name: name, redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" },
-    });
-  let res = await post();
-  if (res.status() === 429) {
-    // The window is fixed, so `retry-after` is exactly how long until it reopens (lib/ratelimit.ts).
-    const waitMs = (Number(res.headers()["retry-after"]) || 60) * 1000 + 1000;
-    console.log(`[mcp-connect] /oauth/register is rate-limited: waiting ${Math.round(waitMs / 1000)}s for the window to reopen`);
-    test.info().setTimeout(test.info().timeout + waitMs);
-    await page.waitForTimeout(waitMs);
-    res = await post();
-  }
+// Approve a client by hand, as a platform admin does on the Administration card. The caller must be
+// signed in (devSignIn) — there is no unauthenticated way to create a client any more.
+async function approveClient(page: Page, name = "e2e MCP client", redirectUris: string[] = [REDIRECT]): Promise<ApprovedClient> {
+  const res = await page.request.post("/api/admin/mcp/clients", {
+    data: { source: "manual", clientName: name, redirectUris },
+  });
   expect(res.status(), await res.text()).toBe(201);
-  return (await res.json()) as RegisteredClient;
+  return (await res.json()) as ApprovedClient;
 }
 
-// One registration for every test that only reads the authorize page. Nothing ever approves it, so
-// it never has a connection. Cached per worker process: the file runs in the single-worker
-// `exclusive` project (groups.ts), in order, and a worker restarted after a failure registers anew.
-const SHARED_CLIENT_NAME = "Consent Screen Client";
-let shared: RegisteredClient | undefined;
-async function sharedClient(page: import("@playwright/test").Page): Promise<RegisteredClient> {
-  shared ??= await registerClient(page, SHARED_CLIENT_NAME);
+// Deleting a client removes its grants too (§77 decision 12), so this also tidies any connection.
+async function removeClient(page: Page, client: ApprovedClient): Promise<void> {
+  await page.request.delete(`/api/admin/mcp/clients/${client.id}`).catch(() => null);
+}
+
+// One client for every test that only reads the authorize page. Nothing ever approves a connection
+// through it. Cached per worker process: the file runs in the single-worker `exclusive` project
+// (groups.ts), in order, and a worker restarted after a failure creates it anew.
+const SHARED_CLIENT_NAME = `Consent Screen Client ${Date.now()}`;
+let shared: ApprovedClient | undefined;
+async function sharedClient(page: Page): Promise<ApprovedClient> {
+  shared ??= await approveClient(page, SHARED_CLIENT_NAME);
   return shared;
 }
 
@@ -58,7 +53,7 @@ async function sharedClient(page: import("@playwright/test").Page): Promise<Regi
 // also renders the §31.4 badge-earned toast, the §23 update notice and the header search's
 // empty-state bubble as live regions, so a bare getByRole("status") is a strict-mode violation the
 // moment the dev user has an unearned badge waiting.
-const copyToast = (page: import("@playwright/test").Page) => page.locator(".toast");
+const copyToast = (page: Page) => page.locator(".toast");
 
 // The Claude Code command for a scope (§29): `user` = Every project (the default), `local` = This project.
 const claudeCodeCmd = (scope: "user" | "local") =>
@@ -67,7 +62,7 @@ const claudeCodeCmd = (scope: "user" | "local") =>
 // The text of a connect snippet (§29). The box named `name` is the click target, but its text also
 // holds the positioned `copy` pill, so a text assertion on the box reads "…/mcpcopy". Assert on the
 // <code> inside it; click the box itself.
-const snippet = (page: import("@playwright/test").Page, name: string) =>
+const snippet = (page: Page, name: string) =>
   page.getByRole("button", { name }).locator(".code-cmd");
 
 // The consent form's submit (§29): the POST the Approve / Decline buttons make.
@@ -88,31 +83,87 @@ function authorizeUrl(clientId: string, extra: Record<string, string> = {}) {
 }
 
 test.describe("MCP connect flow (§29)", () => {
-  test("registration is open, issues a public client, and never returns a secret", async ({ page }) => {
-    const client = await registerClient(page);
-    expect(client.client_id).toMatch(/^mcp_/);
-    expect(client.token_endpoint_auth_method).toBe("none");
-    expect(client).not.toHaveProperty("client_secret");
+  // The shared client is this file's own; remove it when the file is done.
+  test.afterAll(async ({ browser }) => {
+    if (!shared) return;
+    const page = await browser.newPage();
+    try {
+      await devSignIn(page);
+      await removeClient(page, shared);
+    } finally {
+      shared = undefined;
+      await page.close();
+    }
   });
 
-  test("registration refuses a confidential client and a non-loopback http redirect", async ({ page }) => {
-    const secret = await page.request.post("/oauth/register", {
-      data: { redirect_uris: [REDIRECT], token_endpoint_auth_method: "client_secret_basic" },
+  // §77.3: the endpoint that answered an anonymous POST with a working client_id is retired.
+  test("the registration endpoint is retired: 410 for every method, and nothing is created", async ({ page }) => {
+    // Deliberately signed OUT — this is the caller the security review described. The body is one
+    // the old endpoint accepted (RFC 7591).
+    const name = `Self-registered ${Date.now()}`;
+    const res = await page.request.post("/oauth/register", {
+      data: { client_name: name, redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" },
     });
-    expect(secret.status()).toBe(400);
+    expect(res.status()).toBe(410);
+    expect(res.headers()["cache-control"]).toContain("no-store");
+    const body = await res.json();
+    expect(body.error).toBe("registration_not_supported");
+    expect(body.error_description).toMatch(/A platform administrator approves MCP clients/);
+    expect(body).not.toHaveProperty("client_id");
 
-    const badRedirect = await page.request.post("/oauth/register", {
-      data: { redirect_uris: ["http://evil.example.com/cb"] },
-    });
-    expect(badRedirect.status()).toBe(400);
+    expect((await page.request.get("/oauth/register")).status()).toBe(410);
+    expect((await page.request.put("/oauth/register", { data: {} })).status()).toBe(410);
+    expect((await page.request.delete("/oauth/register")).status()).toBe(410);
+
+    // No row was written: an admin sees no client by that name, approved or not.
+    await devSignIn(page);
+    const status = await (await page.request.get("/api/admin/mcp")).json();
+    const names = [...status.approvedClients, ...status.unreviewedClients].map((c: { clientName: string }) => c.clientName);
+    expect(names).not.toContain(name);
+  });
+
+  // §77.12: every client-management route is platform-admin only.
+  test("the client-management routes refuse a caller who is not signed in", async ({ page }) => {
+    const id = "00000000-0000-4000-8000-000000000000";
+    const manual = { source: "manual", clientName: "Nobody", redirectUris: [REDIRECT] };
+    expect((await page.request.get("/api/admin/mcp")).status()).toBe(403);
+    expect((await page.request.post("/api/admin/mcp/clients", { data: manual })).status()).toBe(403);
+    expect((await page.request.post("/api/admin/mcp/clients/preview", { data: { url: "https://tool.example/client.json" } })).status()).toBe(403);
+    expect((await page.request.patch(`/api/admin/mcp/clients/${id}`, { data: { clientName: "x" } })).status()).toBe(403);
+    expect((await page.request.delete(`/api/admin/mcp/clients/${id}`)).status()).toBe(403);
+    expect((await page.request.post(`/api/admin/mcp/clients/${id}`, { data: { blocked: true } })).status()).toBe(403);
+  });
+
+  test("an admin approves a client by hand: an issued client ID, no secret, and validation", async ({ page }) => {
+    await devSignIn(page);
+    const client = await approveClient(page, `Approved By Hand ${Date.now()}`);
+    try {
+      expect(client.clientId).toMatch(/^mcp_[A-Za-z0-9_-]{24}$/);
+      expect(client.source).toBe("manual");
+      expect(client).not.toHaveProperty("clientSecret");
+      expect(client).not.toHaveProperty("client_secret");
+
+      // A non-loopback http return address is refused, as it always was.
+      const bad = await page.request.post("/api/admin/mcp/clients", {
+        data: { source: "manual", clientName: "Bad redirect", redirectUris: ["http://evil.example.com/cb"] },
+      });
+      expect(bad.status()).toBe(422);
+      expect((await bad.json()).error).toBe("invalid_redirect_uris");
+    } finally {
+      await removeClient(page, client);
+    }
   });
 
   test("the consent screen names the client and states what it can and cannot do", async ({ page }) => {
     await devSignIn(page);
     const client = await sharedClient(page);
-    await page.goto(authorizeUrl(client.client_id));
+    await page.goto(authorizeUrl(client.clientId));
 
     await expect(page.getByRole("heading", { name: `Connect ${SHARED_CLIENT_NAME} to skilly` })).toBeVisible();
+    // §77.6: where the browser goes next, from THIS request's return address — and who vouches for
+    // the client. Nothing the client declared about itself is shown.
+    await expect(page.getByTestId("consent-destination")).toHaveText("After you answer, your browser returns to 127.0.0.1 on this computer.");
+    await expect(page.getByTestId("consent-vouch")).toHaveText("Approved for this registry by its administrators.");
     // The boundaries a user is agreeing to must be on the screen, not just in the docs.
     await expect(page.getByText(/approve or reject proposals/)).toBeVisible();
     await expect(page.getByText(/administer the platform/)).toBeVisible();
@@ -124,24 +175,42 @@ test.describe("MCP connect flow (§29)", () => {
     await devSignIn(page);
     await page.goto(authorizeUrl("mcp_does_not_exist"));
     await expect(page.getByRole("heading", { name: /isn.t valid/ })).toBeVisible();
+    await expect(page.getByText("This client isn't registered here.")).toBeVisible();
     expect(page.url()).toContain("/oauth/authorize");
 
     // A single, genuinely unregistered redirect_uri: the mismatch is what's reported.
     const client = await sharedClient(page);
     const mismatch = new URLSearchParams({
       response_type: "code",
-      client_id: client.client_id,
+      client_id: client.clientId,
       redirect_uri: "https://evil.example.com/cb",
       code_challenge: CODE_CHALLENGE,
       code_challenge_method: "S256",
       state: "e2e-state",
     });
     await page.goto(`/oauth/authorize?${mismatch.toString()}`);
-    await expect(page.getByText(/does not match this client/)).toBeVisible();
+    await expect(page.getByText(/does not match the return addresses approved for this client/)).toBeVisible();
     // Parsed host, not a substring: the unregistered URI is legitimately present in the query we
     // sent, so only the document's own host tells us whether we were redirected to it.
     expect(new URL(page.url()).host).not.toBe("evil.example.com");
     expect(new URL(page.url()).pathname).toBe("/oauth/authorize");
+  });
+
+  // §77.6: a tool that presents its published identity, which no admin has approved here. The
+  // client is checked BEFORE sign-in, so a signed-out visitor gets the page too — never a sign-in
+  // prompt for a client that cannot be used.
+  test("an identity URL nobody approved gets the 'isn't approved' page, before any sign-in", async ({ page }) => {
+    const identity = `https://unapproved-${Date.now()}.example/oauth/client-metadata.json`;
+    await page.goto(authorizeUrl(identity));
+    await expect(page.getByRole("heading", { name: /isn.t valid/ })).toBeVisible();
+    await expect(page.getByText("This client isn't approved on this registry.")).toBeVisible();
+    await expect(page.getByText(/Ask a platform administrator to approve it on the Administration page/)).toBeVisible();
+    // The URL is printed so an admin can copy it — as text, never as a link: the caller chose it.
+    await expect(page.getByTestId("refused-client-id")).toHaveText(identity);
+    await expect(page.locator(`a[href="${identity}"]`)).toHaveCount(0);
+    // Still on the authorize URL: not sent to sign in, and not sent to the client.
+    expect(new URL(page.url()).pathname).toBe("/oauth/authorize");
+    await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
   });
 
   // OAuth 2.1: a repeated parameter is rejected outright. Smuggling a second redirect_uri past a
@@ -149,7 +218,7 @@ test.describe("MCP connect flow (§29)", () => {
   test("a redirect_uri supplied twice is rejected rather than resolved to the registered one", async ({ page }) => {
     await devSignIn(page);
     const client = await sharedClient(page);
-    await page.goto(`${authorizeUrl(client.client_id)}&redirect_uri=${encodeURIComponent("https://evil.example.com/cb")}`);
+    await page.goto(`${authorizeUrl(client.clientId)}&redirect_uri=${encodeURIComponent("https://evil.example.com/cb")}`);
     await expect(page.getByText(/redirect_uri parameter was supplied more than once/)).toBeVisible();
     // Still on the registry's own authorize URL. Assert on the parsed host/path, not the raw string:
     // "evil.example.com" legitimately appears in the query we sent, so a substring check would fail
@@ -165,13 +234,13 @@ test.describe("MCP connect flow (§29)", () => {
     const client = await sharedClient(page);
     const p = new URLSearchParams({
       response_type: "code",
-      client_id: client.client_id,
+      client_id: client.clientId,
       redirect_uri: REDIRECT,
       state: "s",
     });
     // The redirect_uri IS verified here, and the endpoint still does not redirect: an authorize
-    // endpoint that bounces a malformed request before consent is an open redirector for any
-    // self-registered client. The OAuth error code lands on the page instead (§49.5).
+    // endpoint that bounces a malformed request before consent is an open redirector. The OAuth
+    // error code lands on the page instead (§49.5).
     const res = await page.request.get(`/oauth/authorize?${p.toString()}`, { maxRedirects: 0 });
     expect(res.status()).toBe(200);
     expect(res.headers().location).toBeUndefined();
@@ -186,8 +255,8 @@ test.describe("MCP connect flow (§29)", () => {
     // Unique per run: a grant survives a failed attempt, so a retry (CI runs with retries:1) would
     // otherwise find TWO connections under the same name and trip strict mode on the listing below.
     const name = `Approve Then Revoke ${Date.now()}`;
-    const client = await registerClient(page, name);
-    await page.goto(authorizeUrl(client.client_id));
+    const client = await approveClient(page, name);
+    await page.goto(authorizeUrl(client.clientId));
 
     // The loopback redirect won't resolve — that's fine, we only need the URL the browser was sent to.
     const [nav, consent] = await Promise.all([
@@ -221,7 +290,10 @@ test.describe("MCP connect flow (§29)", () => {
 
     await page.goto("/mcp-server");
     await expect(page.getByRole("heading", { name: "MCP server" })).toBeVisible();
-    await expect(page.getByText(name)).toBeVisible();
+    // In the Connections list — the name is on the page twice, because a client approved by hand
+    // with no tag is also listed under "Other approved clients" (§77.9).
+    await expect(page.getByTestId("mcp-connections").getByText(name)).toBeVisible();
+    await expect(page.getByTestId("other-clients").getByText(name)).toBeVisible();
     // No credential is ever shown in a connect snippet — that's the point of the OAuth flow.
     await expect(page.getByText("x-access-token")).toHaveCount(0);
 
@@ -231,13 +303,14 @@ test.describe("MCP connect flow (§29)", () => {
     expect(
       (after.connections as Array<{ grantId: string }>).some((c) => c.grantId === conn!.grantId),
     ).toBeFalsy();
+    await removeClient(page, client);
   });
 
   test("declining sends access_denied back to the client and creates no connection", async ({ page }) => {
     await devSignIn(page);
     const name = `Declining ${Date.now()}`;
-    const client = await registerClient(page, name);
-    await page.goto(authorizeUrl(client.client_id));
+    const client = await approveClient(page, name);
+    await page.goto(authorizeUrl(client.clientId));
 
     const [nav] = await Promise.all([
       page.waitForRequest((r) => r.url().startsWith(REDIRECT), { timeout: 15_000 }).catch(() => null),
@@ -249,6 +322,7 @@ test.describe("MCP connect flow (§29)", () => {
     expect(
       (list.connections as Array<{ clientName: string }>).some((c) => c.clientName === name),
     ).toBeFalsy();
+    await removeClient(page, client);
   });
 
   // §29: every answer of the consent submit is a page. Submitted through the API context (same
@@ -257,8 +331,8 @@ test.describe("MCP connect flow (§29)", () => {
   test("the consent submit answers with a hand-off page, and a replayed request with the 400 page", async ({ page }) => {
     await devSignIn(page);
     const name = `Hand-off ${Date.now()}`;
-    const client = await registerClient(page, name);
-    await page.goto(authorizeUrl(client.client_id));
+    const client = await approveClient(page, name);
+    await page.goto(authorizeUrl(client.clientId));
     const requestId = await page.locator('input[name="requestId"]').getAttribute("value");
     expect(requestId).toBeTruthy();
 
@@ -272,7 +346,7 @@ test.describe("MCP connect flow (§29)", () => {
     expect(first.headers()["content-type"]).toContain("text/html");
     expect(first.headers()["cache-control"]).toContain("no-store");
     const handoff = await first.text();
-    // The automatic step and the Continue link go to the same place: the registered redirect URI.
+    // The automatic step and the Continue link go to the same place: the approved return address.
     const target = `${REDIRECT}?error=access_denied`;
     expect(handoff).toContain(`<meta http-equiv="refresh" content="0;url=${target}`);
     expect(handoff).toContain(`href="${target}`);
@@ -299,6 +373,7 @@ test.describe("MCP connect flow (§29)", () => {
     expect(
       (list.connections as Array<{ clientName: string }>).some((c) => c.clientName === name),
     ).toBeFalsy();
+    await removeClient(page, client);
   });
 
   // The regression case for the incident behind v2.66.1 (§22, §29). A deployment's edge proxy
@@ -309,7 +384,7 @@ test.describe("MCP connect flow (§29)", () => {
   test("Approve still reaches the client when an edge proxy replaces the CSP with a strict one", async ({ page }) => {
     await devSignIn(page);
     const name = `Edge CSP ${Date.now()}`;
-    const client = await registerClient(page, name);
+    const client = await approveClient(page, name);
 
     // What a hardening edge does: discard the app's policy and send its own. Scripts stay allowed
     // so the dev app shell behaves as usual; `form-action 'self'` is the part under test.
@@ -328,7 +403,7 @@ test.describe("MCP connect flow (§29)", () => {
       },
     );
 
-    const consentScreen = await page.goto(authorizeUrl(client.client_id));
+    const consentScreen = await page.goto(authorizeUrl(client.clientId));
     // The edge policy is what the document was served with — otherwise this test proves nothing.
     expect(consentScreen?.headers()["content-security-policy"]).toBe(EDGE_CSP);
 
@@ -342,14 +417,16 @@ test.describe("MCP connect flow (§29)", () => {
     expect(nav.url()).toContain("code=");
     expect(nav.url()).toContain("state=e2e-state");
 
-    // Tidy up the grant this approval created.
+    // The approval created a connection; deleting the client ends it (§77 decision 12).
     const list = await (await page.request.get("/api/mcp/connections")).json();
-    const conn = (list.connections as Array<{ grantId: string; clientName: string }>).find(
-      (c) => c.clientName === name,
-    );
-    expect(conn, JSON.stringify(list)).toBeTruthy();
-    const del = await page.request.delete(`/api/mcp/connections/${conn!.grantId}`);
-    expect(del.ok(), await del.text()).toBeTruthy();
+    expect(
+      (list.connections as Array<{ clientName: string }>).some((c) => c.clientName === name),
+      JSON.stringify(list),
+    ).toBeTruthy();
+    const del = await page.request.delete(`/api/admin/mcp/clients/${client.id}`);
+    expect(del.status(), await del.text()).toBe(204);
+    const after = await (await page.request.get("/api/mcp/connections")).json();
+    expect((after.connections as Array<{ clientName: string }>).some((c) => c.clientName === name)).toBeFalsy();
   });
 
   test("the MCP page shows the server URL and the connect snippets", async ({ page }) => {
@@ -379,6 +456,60 @@ test.describe("MCP connect flow (§29)", () => {
     // Claude Desktop / claude.ai: connector steps plus the bare URL to paste — no JSON.
     await expect(page.getByText("Add custom connector")).toBeVisible();
     await expect(snippet(page, "Copy the server URL")).toHaveText(/^https?:\/\/\S+\/mcp$/);
+  });
+
+  // §77.9: each block renders from the client that holds its tag. Claude Code and VS Code publish
+  // their own identity, so their snippets carry no client ID; Cursor and Claude were approved by
+  // hand (migration 0116), so theirs carry the ID skilly issued.
+  test("the MCP page: Cursor and Claude carry a client ID, Claude Code and VS Code do not", async ({ page }) => {
+    await devSignIn(page);
+    await page.goto("/mcp-server");
+    const claudeCode = snippet(page, "Copy the Claude Code command");
+    await expect(claudeCode).toHaveText(claudeCodeCmd("user"), { timeout: 30_000 });
+    await expect(claudeCode).not.toContainText("--client-id");
+
+    const vscode = snippet(page, "Copy the VS Code configuration");
+    await expect(vscode).not.toContainText("clientId");
+    await expect(page.getByText("Needs VS Code 1.123 or later.")).toHaveCount(0);
+
+    const cursor = snippet(page, "Copy the Cursor configuration");
+    await expect(cursor).toContainText('"auth"');
+    await expect(cursor).toContainText(/"CLIENT_ID": "mcp_[0-9a-f]{24}"/);
+    await expect(cursor).not.toContainText("CLIENT_SECRET");
+
+    await expect(page.getByText("Use your own OAuth client")).toBeVisible();
+    await expect(snippet(page, "Copy the Claude client ID")).toHaveText(/^mcp_[0-9a-f]{24}$/);
+
+    // The card says what a client ID is, and that nothing secret goes into a config.
+    await expect(page.getByText(/Some clients need a client ID, which identifies the client and is not a secret/)).toBeVisible();
+
+    // The API the page reads: a client ID for a hand-approved client, none for an identity one.
+    const info = await (await page.request.get("/api/mcp/connections")).json();
+    expect(info.clients.claude_code).toEqual({ source: "metadata", blocked: false });
+    expect(info.clients.vscode).toEqual({ source: "metadata", blocked: false });
+    expect(info.clients.cursor).toMatchObject({ source: "manual", blocked: false });
+    expect(info.clients.cursor.clientId).toMatch(/^mcp_/);
+    expect(info.clients.claude.clientId).toMatch(/^mcp_/);
+  });
+
+  // §77.9: a blocked client's block says so and shows no snippet; unblocking brings it back.
+  test("the MCP page: a blocked tool shows a notice in place of its snippet", async ({ page }) => {
+    await devSignIn(page);
+    const status = await (await page.request.get("/api/admin/mcp")).json();
+    const cursorClient = (status.approvedClients as Array<{ id: string; app: string | null }>).find((c) => c.app === "cursor");
+    expect(cursorClient, "the built-in Cursor client").toBeTruthy();
+    const setBlocked = (blocked: boolean) => page.request.post(`/api/admin/mcp/clients/${cursorClient!.id}`, { data: { blocked } });
+    try {
+      expect((await setBlocked(true)).ok()).toBeTruthy();
+      await page.goto("/mcp-server");
+      await expect(snippet(page, "Copy the Claude Code command")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText("A platform administrator has blocked this client.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Copy the Cursor configuration" })).toHaveCount(0);
+    } finally {
+      expect((await setBlocked(false)).ok()).toBeTruthy();
+    }
+    await reloadReady(page);
+    await expect(snippet(page, "Copy the Cursor configuration")).toBeVisible({ timeout: 30_000 });
   });
 
   // §29: one toggle drives Claude Code, VS Code and Cursor, and is remembered in this browser.
@@ -425,8 +556,11 @@ test.describe("MCP connect flow (§29)", () => {
 
     await page.getByRole("button", { name: "Copy the Cursor configuration" }).click();
     const cursor = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
-    expect(Object.keys(cursor.mcpServers.skilly)).toEqual(["url"]);
+    // §77.9: Cursor was approved by hand, so its entry carries the client ID — and never a secret.
+    expect(Object.keys(cursor.mcpServers.skilly)).toEqual(["url", "auth"]);
     expect(cursor.mcpServers.skilly.url).toMatch(/^https?:\/\/\S+\/mcp$/);
+    expect(Object.keys(cursor.mcpServers.skilly.auth)).toEqual(["CLIENT_ID"]);
+    expect(cursor.mcpServers.skilly.auth.CLIENT_ID).toMatch(/^mcp_/);
   });
 
   // §29: the pill is a sibling of the scrolling box, not a child, so "click the field" and "click
@@ -502,13 +636,63 @@ test.describe("MCP connect flow (§29)", () => {
     expect(off.ok(), await off.text()).toBeTruthy();
     const disabled = await (await page.request.get("/api/mcp/connections")).json();
     expect(disabled.enabled).toBe(false);
-    // While off, registration is refused outright.
+    // The retired registration endpoint answers the same with MCP off as with it on (§77.3).
     const reg = await page.request.post("/oauth/register", { data: { redirect_uris: [REDIRECT] } });
-    expect(reg.status()).toBe(503);
+    expect(reg.status()).toBe(410);
 
     const on = await page.request.patch("/api/admin/settings", { data: { mcpEnabled: true } });
     expect(on.ok(), await on.text()).toBeTruthy();
     const enabled = await (await page.request.get("/api/mcp/connections")).json();
     expect(enabled.enabled).toBe(true);
+  });
+
+  // §77.10: the Administration card is where a client comes to exist. By hand: a name and return
+  // addresses in, a client ID out — then delete it, which is confirmed and cannot be undone.
+  test("the admin card adds a client by hand, shows its client ID, and deletes it", async ({ page }) => {
+    await devSignIn(page);
+    await gotoReady(page, "/admin");
+    const card = page.locator('section[data-last-card="mcp"]');
+    const head = card.locator(".admin-card-head");
+    if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+
+    // The built-in entries are listed as approved, and say they came with the upgrade.
+    const approved = card.getByTestId("mcp-approved-client");
+    await expect(approved.filter({ hasText: "Claude Code" }).first()).toBeVisible({ timeout: 30_000 });
+    await expect(approved.filter({ hasText: "Claude Code" }).first()).toContainText("Added at upgrade");
+    await expect(approved.filter({ hasText: "Claude Code" }).first()).toContainText("https://claude.ai/oauth/claude-code-client-metadata");
+
+    const name = `Card Client ${Date.now()}`;
+    await card.getByRole("button", { name: "Add a client" }).click();
+    const form = card.getByTestId("mcp-add-client");
+    await form.getByRole("button", { name: "By hand" }).click();
+    await form.getByLabel("Name").fill(name);
+    await form.getByLabel("Return addresses, one per line").fill("http://localhost:8787/callback\nhttp://127.0.0.1:8787/callback");
+    await form.getByRole("button", { name: "Add", exact: true }).click();
+
+    // The new client ID is shown once, in a copy field, and the client is in the approved list.
+    const issued = card.getByTestId("mcp-issued-client-id");
+    await expect(issued).toContainText(name, { timeout: 15_000 });
+    await expect(issued.locator(".code-cmd")).toHaveText(/^mcp_[A-Za-z0-9_-]{24}$/);
+    const row = approved.filter({ hasText: name });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("client ID");
+    await expect(row).toContainText("leads to this computer");
+    await expect(row).toContainText("Approved by");
+
+    // It is usable at once: /oauth/authorize serves it.
+    const clientId = await row.getAttribute("data-client-id");
+    expect(clientId).toMatch(/^mcp_/);
+    const check = await page.request.get(authorizeUrl(clientId!, { redirect_uri: "http://localhost:50123/callback" }), { maxRedirects: 0 });
+    expect(await check.text()).toContain("localhost on this computer");
+
+    const confirmed = acceptNextDialog(page);
+    await row.getByRole("button", { name: "Delete" }).click();
+    await confirmed;
+    await expect(row).toHaveCount(0, { timeout: 15_000 });
+
+    // Deleted means gone: the same request is now an unknown client.
+    const gone = await page.request.get(authorizeUrl(clientId!, { redirect_uri: "http://localhost:50123/callback" }), { maxRedirects: 0 });
+    // (React escapes the apostrophe in the served HTML.)
+    expect(await gone.text()).toMatch(/This client isn(&#x27;|')t registered here\./);
   });
 });

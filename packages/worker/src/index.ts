@@ -546,15 +546,15 @@ async function leaderLoops(): Promise<void> {
   await searchIndex();
   setInterval(searchIndex, Number(process.env.SEARCH_INDEX_INTERVAL_MS ?? 15_000)); // 15s
 
-  // §29 MCP housekeeping: drop expired auth codes / dead tokens and prune client registrations
-  // that never produced a grant (the bound on open Dynamic Client Registration, §22). Cheap and
-  // idempotent; hourly is plenty since nothing here is user-visible.
+  // §29 MCP housekeeping: drop expired auth codes, dead tokens and spent consent handoffs. It no
+  // longer prunes clients (§77.3): those are rows a platform admin approved. Cheap and idempotent;
+  // hourly is plenty since nothing here is user-visible.
   const mcpSweep = async () => {
     if (!isLeader) return;
     try {
-      const { tokens, clients, pending } = await mcpHousekeeping(pool);
-      if (tokens || clients || pending) {
-        console.log(JSON.stringify({ level: "info", msg: "mcp housekeeping", tokens, clients, pending }));
+      const { tokens, pending } = await mcpHousekeeping(pool);
+      if (tokens || pending) {
+        console.log(JSON.stringify({ level: "info", msg: "mcp housekeeping", tokens, pending }));
       }
     } catch (err) {
       console.error(JSON.stringify({ level: "error", msg: "mcp housekeeping failed", err: String(err) }));

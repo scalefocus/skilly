@@ -41,8 +41,9 @@
 	#   /mcp                             the Streamable HTTP MCP endpoint
 	#   /oauth/token, /oauth/revoke      the token endpoints (called by the client machine)
 	#   /.well-known/oauth-*             AS + protected-resource metadata (RFC 8414 / RFC 9728)
-	# NOTE the deliberate split: /oauth/authorize and /oauth/register stay on WEB (the fall-through
-	# below), because the authorize leg needs the Auth.js/Entra session that only web has. Getting
+	# NOTE the deliberate split: /oauth/authorize, /oauth/consent and the retired /oauth/register
+	# (410, §77) stay on WEB (the fall-through below), because the authorize leg needs the
+	# Auth.js/Entra session that only web has. Getting
 	# this wrong breaks the consent screen, not the token exchange, so it fails late — keep the two
 	# lists in sync with the Helm ingress.
 	# /mcp is matched as the path /mcp and /mcp/*, NEVER the glob /mcp*: that would also swallow the

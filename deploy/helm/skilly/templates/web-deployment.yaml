@@ -78,7 +78,7 @@ spec:
             - name: SKILLY_AGENT_KEY_TTL_HOURS
               value: {{ .Values.web.agentApi.keyTtlHours | default "12" | quote }}
             {{- with .Values.web.trustProxy }}
-            # §49.9: keys the OAuth DCR per-IP rate limit on the real client behind the ingress.
+            # §69: the real client address behind the ingress, recorded on each agent key.
             - name: TRUST_PROXY
               value: {{ . | quote }}
             {{- end }}

@@ -173,8 +173,8 @@ services:
       # ingest by web (§49.2). Unset = web reports "scanner unavailable" and the verdict gates.
       CLAMAV_HOST: clamav
       CLAMAV_PORT: "3310"
-      # Real client IP behind the proxies — keys web's per-IP limits (the DCR limiter, §49.9).
-      # Same value as the worker's. Unset = every client shares the proxy's single bucket.
+      # Real client IP behind the proxies — web records it on each agent key (§69).
+      # Same value as the worker's. Unset = no client address is recorded.
       TRUST_PROXY: ${TRUST_PROXY:-}
       ONE_TIME_TOKEN_TTL_SECONDS: ${ONE_TIME_TOKEN_TTL_SECONDS:-300}
       # Content-Security-Policy posture (§22): enforce (default) | report-only | off.

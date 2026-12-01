@@ -46,9 +46,10 @@ spec:
                 name: {{ $fullName }}-worker
                 port:
                   number: 4000
-          # §29 OAuth token + revocation endpoints → worker. NOTE the split: /oauth/authorize and
-          # /oauth/register stay on WEB (the catch-all below), because the authorize leg needs the
-          # Auth.js/Entra session. Keep in sync with deploy/Caddyfile.
+          # §29 OAuth token + revocation endpoints → worker. NOTE the split: /oauth/authorize,
+          # /oauth/consent and the retired /oauth/register (410, §77) stay on WEB (the catch-all
+          # below), because the authorize leg needs the Auth.js/Entra session. Keep in sync with
+          # deploy/Caddyfile.
           - path: /oauth/token
             pathType: Prefix
             backend:

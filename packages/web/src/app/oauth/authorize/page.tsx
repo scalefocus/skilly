@@ -2,14 +2,17 @@
 // needs the Auth.js/Entra session — which is why the authorization endpoint lives in `web` while
 // the token endpoint and the MCP endpoint live on the worker.
 //
-// Flow: validate the request → if signed out, bounce through sign-in and come back here → show the
-// consent screen naming the client, its origin and exactly what it will be able to do → the user
-// approves or declines, and POST /oauth/consent hands the browser back to the client either way
-// (through its own hand-off page, never a redirect — see lib/consentPages.ts).
+// Flow: validate the request, THE CLIENT FIRST (§77.6: only a client a platform admin approved gets
+// any further) → if signed out, bounce through sign-in and come back here → show the consent screen
+// naming the client, where the browser returns to, and exactly what the client will be able to do →
+// the user approves or declines, and POST /oauth/consent hands the browser back to the client either
+// way (through its own hand-off page, never a redirect — see lib/consentPages.ts).
 //
 // Security notes that matter on this page:
 //   - an unverifiable client_id / redirect_uri is NEVER redirected to (that would make skilly an
 //     open redirector); the user sees an error instead (RFC 6749 §4.1.2.1);
+//   - nothing the client declared about itself is shown as its identity: the heading carries the
+//     approved name, and the line under it says where THIS request's return address leads;
 //   - the consent form carries only an opaque request id — the validated request is held
 //     server-side, so no hidden field can be tampered with between render and submit;
 //   - the page is never cached.
@@ -19,6 +22,7 @@ import { authOptions } from "../../../lib/auth";
 import { resolveUserAccess } from "../../../lib/access";
 import { getMcpEnabled } from "../../../lib/settings";
 import { checkAuthorizeRequest, stashAuthorizeRequest, publicBaseUrl } from "../../../lib/mcpOauth";
+import { consentScreenModel } from "../../../lib/consentPages";
 
 export const dynamic = "force-dynamic";
 
@@ -33,13 +37,30 @@ const shell: React.CSSProperties = {
   fontFamily: "var(--font-body)",
 };
 
-function ErrorCard({ message }: { message: string }) {
+/**
+ * The non-redirecting error page. `lead` is printed in bold ahead of the message, and `printed` as
+ * plain mono text under it — the identity URL an unapproved client sent (§77.6). It is text an
+ * admin can copy, never a link: the caller chose it.
+ */
+function ErrorCard({ message, lead, printed }: { message: string; lead?: string; printed?: string }) {
   return (
     <div style={shell}>
       <h1 style={{ fontSize: 19, margin: "0 0 10px", fontFamily: "var(--font-display, var(--font-body))" }}>
         This connection request isn&rsquo;t valid
       </h1>
-      <p style={{ fontSize: 14, lineHeight: 1.6, color: "var(--muted)", margin: "0 0 14px" }}>{message}</p>
+      <p style={{ fontSize: 14, lineHeight: 1.6, color: "var(--muted)", margin: "0 0 14px" }}>
+        {lead && <strong style={{ color: "var(--ink)" }}>{lead}</strong>}
+        {lead && !message.startsWith(",") ? " " : ""}
+        {message}
+      </p>
+      {printed && (
+        <p
+          data-testid="refused-client-id"
+          style={{ fontSize: 12.5, lineHeight: 1.6, margin: "0 0 14px", fontFamily: "var(--font-mono)", overflowWrap: "anywhere", userSelect: "all" }}
+        >
+          {printed}
+        </p>
+      )}
       <p style={{ fontSize: 13, lineHeight: 1.6, color: "var(--faint)", margin: 0 }}>
         Nothing was authorized. This is usually a misconfigured client — check the MCP server URL in
         its settings, or start again from the <a href="/mcp-server">MCP page</a>.
@@ -68,10 +89,11 @@ export default async function AuthorizePage({
     else if (Array.isArray(v)) for (const one of v) params.append(k, one);
   }
 
+  // Before sign-in on purpose (§77.6): a client that is not approved never reaches a sign-in page.
   const check = await checkAuthorizeRequest(params);
   if (!check.ok) {
     // §49.5: every malformed request gets the page — this endpoint never redirects before consent.
-    return <ErrorCard message={check.error} />;
+    return <ErrorCard message={check.error} lead={check.lead} printed={check.printed} />;
   }
 
   const session = await getServerSession(authOptions);
@@ -87,23 +109,20 @@ export default async function AuthorizePage({
   }
 
   const requestId = await stashAuthorizeRequest(access.userId, check.client, check.request);
-  const { client } = check;
-  const origin = (() => {
-    try {
-      return new URL(client.redirectUris[0] ?? "").host;
-    } catch {
-      return null;
-    }
-  })();
+  const screen = consentScreenModel(check.client, check.request);
 
   const row: React.CSSProperties = { fontSize: 13.5, lineHeight: 1.7, margin: 0, color: "var(--ink)" };
   return (
     <div style={shell}>
       <h1 style={{ fontSize: 19, margin: "0 0 6px", fontFamily: "var(--font-display, var(--font-body))" }}>
-        Connect <strong>{client.clientName}</strong> to skilly?
+        Connect <strong>{screen.clientName}</strong> to skilly?
       </h1>
-      <p style={{ fontSize: 13, color: "var(--faint)", margin: "0 0 18px", fontFamily: "var(--font-mono)" }}>
-        {client.clientUri ?? origin ?? client.clientId}
+      <p data-testid="consent-destination" style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.6, margin: "0 0 4px" }}>
+        After you answer, your browser returns to{" "}
+        <strong style={{ color: "var(--ink)", fontFamily: "var(--font-mono)", fontWeight: 600 }}>{screen.destination}</strong>.
+      </p>
+      <p data-testid="consent-vouch" style={{ fontSize: 12.5, color: "var(--faint)", lineHeight: 1.6, margin: "0 0 18px" }}>
+        {screen.vouch}
       </p>
 
       <p style={{ fontSize: 13.5, color: "var(--muted)", lineHeight: 1.6, margin: "0 0 10px" }}>

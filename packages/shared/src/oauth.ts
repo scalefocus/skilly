@@ -1,11 +1,13 @@
 // OAuth 2.1 authorization-server primitives for the §29 MCP server — the PURE half (no DB, no
-// HTTP), shared by the web tier (which owns /oauth/authorize + DCR) and the worker (which owns
-// /oauth/token, /oauth/revoke and the metadata documents).
+// HTTP), shared by the web tier (which owns /oauth/authorize and client approval) and the worker
+// (which owns /oauth/token, /oauth/revoke and the metadata documents).
 //
-// Posture, per SKILLY_SPEC.md §29/§22:
+// Posture, per SKILLY_SPEC.md §29/§22/§77:
 //   - authorization code + PKCE S256 ONLY (no implicit, no password, no client_credentials);
 //   - public clients only (`token_endpoint_auth_method: "none"`) — MCP clients can't keep a secret,
 //     PKCE is the compensating control;
+//   - clients exist only because a platform admin approved them (§77); the client and
+//     return-address rules live in ./mcp-clients.ts, which is client-safe;
 //   - exact-match redirect URIs, with loopback treated port-agnostically (CLI/desktop clients bind
 //     an ephemeral port) and NO wildcards anywhere;
 //   - resource indicators (RFC 8707) validated, so a skilly token is useless at another resource;
@@ -58,9 +60,6 @@ export const MCP_INLINE_UPLOAD_DEFAULT_BYTES = 2 * 1024 * 1024;
 export const MCP_RESOURCE_MIN_BYTES = 64 * 1024;
 export const MCP_RESOURCE_MAX_BYTES = 16 * 1024 * 1024;
 export const MCP_RESOURCE_DEFAULT_BYTES = 1024 * 1024;
-
-/** Never-used client registrations are pruned after this long (bounds open-DCR growth, §22). */
-export const MCP_CLIENT_PRUNE_DAYS = 7;
 
 function coerceIntInRange(value: unknown, min: number, max: number, fallback: number): number {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
@@ -133,81 +132,6 @@ export function verifyPkce(verifier: string, challenge: string): boolean {
   return pkceChallenge(verifier) === challenge;
 }
 
-// ── Redirect URIs ──
-
-/** Is this a loopback HTTP redirect (the only permitted non-https scheme)? */
-function isLoopbackHttp(u: URL): boolean {
-  return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "[::1]" || u.hostname === "::1");
-}
-
-/**
- * Validate a redirect URI **at registration time**. Returns an error message, or null when the URI
- * is acceptable. Rules (§22): `https` anywhere; `http` only on loopback (any port); a custom app
- * scheme for native clients; never a wildcard, never a fragment, never `localhost` by name (it can
- * resolve off-host — `127.0.0.1` is the RFC 8252 recommendation).
- */
-/**
- * Script-capable and local schemes a redirect target may never use (§49.5): a `javascript:` or
- * `data:` redirect_uri would turn the authorize endpoint's redirect into script execution or a
- * local resource read in the user's browser. Checked before the custom-scheme allowance.
- */
-export const REFUSED_REDIRECT_SCHEMES: ReadonlySet<string> = new Set(["javascript:", "data:", "vbscript:", "file:", "blob:", "about:"]);
-
-export function validateRedirectUri(raw: string): string | null {
-  if (typeof raw !== "string" || raw.trim() === "") return "redirect_uri must be a non-empty string";
-  if (raw.includes("*")) return "redirect_uri must not contain a wildcard";
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return `redirect_uri is not a valid absolute URI: ${raw}`;
-  }
-  if (u.hash) return "redirect_uri must not contain a fragment";
-  if (REFUSED_REDIRECT_SCHEMES.has(u.protocol.toLowerCase())) {
-    return `redirect_uri scheme ${u.protocol} is not allowed`;
-  }
-  if (u.protocol === "https:") return null;
-  if (u.protocol === "http:") {
-    if (u.hostname === "localhost") return "use http://127.0.0.1 rather than localhost for a loopback redirect_uri";
-    return isLoopbackHttp(u) ? null : "http redirect_uri is only allowed on loopback (127.0.0.1 / [::1])";
-  }
-  // A custom scheme for a native client (e.g. `myapp://oauth/callback`). Must be a real scheme
-  // with a path/host — bare `myapp:` is not a usable redirect target.
-  if (/^[a-z][a-z0-9+.-]*:$/i.test(u.protocol) && raw.length > u.protocol.length + 1) return null;
-  return `unsupported redirect_uri scheme: ${u.protocol}`;
-}
-
-/**
- * Exact-match a requested redirect URI against the client's registered set — with ONE deliberate
- * relaxation: for loopback HTTP, the **port is ignored** (RFC 8252 §7.3; an MCP CLI/desktop client
- * binds an ephemeral port at runtime and cannot register it). Everything else, including query
- * strings, must match byte-for-byte.
- */
-export function redirectUriAllowed(registered: readonly string[], requested: string): boolean {
-  if (registered.includes(requested)) return true;
-  let req: URL;
-  try {
-    req = new URL(requested);
-  } catch {
-    return false;
-  }
-  if (!isLoopbackHttp(req)) return false;
-  return registered.some((r) => {
-    let reg: URL;
-    try {
-      reg = new URL(r);
-    } catch {
-      return false;
-    }
-    return (
-      isLoopbackHttp(reg) &&
-      reg.hostname === req.hostname &&
-      reg.pathname === req.pathname &&
-      reg.search === req.search
-    );
-  });
-}
-
 // ── Resource indicators (RFC 8707) ──
 
 /**
@@ -251,107 +175,6 @@ export function authCodeExpiry(now: Date = new Date()): Date {
   return new Date(now.getTime() + AUTH_CODE_TTL_SECONDS * 1000);
 }
 
-// ── Dynamic Client Registration (RFC 7591) ──
-
-export interface DcrRequest {
-  client_name?: unknown;
-  client_uri?: unknown;
-  logo_uri?: unknown;
-  redirect_uris?: unknown;
-  token_endpoint_auth_method?: unknown;
-  grant_types?: unknown;
-  response_types?: unknown;
-  software_id?: unknown;
-  software_version?: unknown;
-  scope?: unknown;
-}
-
-export interface DcrClient {
-  clientName: string;
-  clientUri: string | null;
-  logoUri: string | null;
-  redirectUris: string[];
-  softwareId: string | null;
-  softwareVersion: string | null;
-}
-
-const MAX_REDIRECT_URIS = 8;
-const MAX_NAME_LEN = 120;
-
-function optionalHttpUrl(v: unknown, field: string): { value: string | null } | { error: string } {
-  if (v === undefined || v === null || v === "") return { value: null };
-  if (typeof v !== "string") return { error: `${field} must be a string` };
-  try {
-    const u = new URL(v);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return { error: `${field} must be an http(s) URL` };
-    return { value: v.slice(0, 500) };
-  } catch {
-    return { error: `${field} is not a valid URL` };
-  }
-}
-
-/**
- * Validate + normalize a DCR request body. Registration is **open** (§29) — the gate is the human
- * consent leg, not this function — so this is about well-formedness and the redirect-URI rules,
- * not about deciding who may connect.
- */
-export function validateDcr(body: DcrRequest): { ok: true; client: DcrClient } | { ok: false; error: string } {
-  const uris = body.redirect_uris;
-  if (!Array.isArray(uris) || uris.length === 0) {
-    return { ok: false, error: "redirect_uris is required and must be a non-empty array" };
-  }
-  if (uris.length > MAX_REDIRECT_URIS) {
-    return { ok: false, error: `at most ${MAX_REDIRECT_URIS} redirect_uris` };
-  }
-  const redirectUris: string[] = [];
-  for (const u of uris) {
-    if (typeof u !== "string") return { ok: false, error: "each redirect_uri must be a string" };
-    const err = validateRedirectUri(u);
-    if (err) return { ok: false, error: err };
-    if (!redirectUris.includes(u)) redirectUris.push(u);
-  }
-
-  // We only issue authorization codes to public clients. A client asking for anything else is
-  // told plainly rather than silently downgraded.
-  const authMethod = body.token_endpoint_auth_method;
-  if (authMethod !== undefined && authMethod !== "none") {
-    return { ok: false, error: "only public clients are supported (token_endpoint_auth_method must be \"none\")" };
-  }
-  const grants = body.grant_types;
-  if (grants !== undefined) {
-    if (!Array.isArray(grants)) return { ok: false, error: "grant_types must be an array" };
-    const allowed = new Set(["authorization_code", "refresh_token"]);
-    const bad = grants.find((g) => typeof g !== "string" || !allowed.has(g));
-    if (bad !== undefined) return { ok: false, error: `unsupported grant_type: ${String(bad)}` };
-  }
-  const responses = body.response_types;
-  if (responses !== undefined) {
-    if (!Array.isArray(responses)) return { ok: false, error: "response_types must be an array" };
-    const bad = responses.find((r) => r !== "code");
-    if (bad !== undefined) return { ok: false, error: `unsupported response_type: ${String(bad)}` };
-  }
-
-  const clientUri = optionalHttpUrl(body.client_uri, "client_uri");
-  if ("error" in clientUri) return { ok: false, error: clientUri.error };
-  const logoUri = optionalHttpUrl(body.logo_uri, "logo_uri");
-  if ("error" in logoUri) return { ok: false, error: logoUri.error };
-
-  const rawName = typeof body.client_name === "string" ? body.client_name.trim() : "";
-  const clientName = (rawName || "Unnamed MCP client").slice(0, MAX_NAME_LEN);
-
-  return {
-    ok: true,
-    client: {
-      clientName,
-      clientUri: clientUri.value,
-      logoUri: logoUri.value,
-      redirectUris,
-      softwareId: typeof body.software_id === "string" ? body.software_id.slice(0, 120) : null,
-      softwareVersion: typeof body.software_version === "string" ? body.software_version.slice(0, 60) : null,
-    },
-  };
-}
-
 // ── Metadata documents ──
 
 /** RFC 8414 authorization-server metadata for a given public base URL. */
@@ -361,7 +184,10 @@ export function authorizationServerMetadata(baseUrl: string): Record<string, unk
     issuer: base,
     authorization_endpoint: `${base}/oauth/authorize`,
     token_endpoint: `${base}/oauth/token`,
-    registration_endpoint: `${base}/oauth/register`,
+    // No `registration_endpoint` (§77.3): nothing registers itself. A platform admin approves each
+    // client, and a client that publishes an identity document presents its URL as `client_id`.
+    // skilly accepts APPROVED URLs only — the MCP authorization spec leaves that policy to the server.
+    client_id_metadata_document_supported: true,
     revocation_endpoint: `${base}/oauth/revoke`,
     scopes_supported: [MCP_SCOPE],
     response_types_supported: ["code"],

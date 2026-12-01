@@ -155,6 +155,10 @@
       "types": "./dist/ai.d.ts",
       "default": "./dist/ai.js"
     },
+    "./mcp-clients": {
+      "types": "./dist/mcp-clients.d.ts",
+      "default": "./dist/mcp-clients.js"
+    },
     "./ai-egress": {
       "types": "./dist/ai-egress.d.ts",
       "default": "./dist/ai-egress.js"

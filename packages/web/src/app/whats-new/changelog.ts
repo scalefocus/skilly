@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "3.0.0",
+    date: "2026-12-01",
+    summary:
+      "MCP clients now need a platform administrator's approval. Nothing registers itself any more, and the old registration endpoint is retired. Claude Code, VS Code, Cursor and Claude are approved out of the box; Cursor and Claude now take a client ID, shown on the MCP server page. Admins: review older registrations on the MCP server card in Administration. If your client asks you to sign in and is refused, add the server again from the MCP server page. Quick start gains a step on working with skilly from your agent.",
+  },
+  {
     version: "2.69.0",
     date: "2026-11-30",
     summary:

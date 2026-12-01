@@ -149,8 +149,7 @@ export async function authenticate(pool: Pool, authorizationHeader: string | und
   if (!access) return { ok: false, reason: "mcp_owner_inactive" };
 
   // Touch the grant + client so the /mcp Connections list and the admin client list can show
-  // "last used", and so the 7-day prune of never-used registrations is accurate. Fire-and-forget:
-  // a failed touch must never fail the call.
+  // "last used". Fire-and-forget: a failed touch must never fail the call.
   //
   // TWO separate statements on purpose: node-postgres cannot send a multi-statement string with
   // bound parameters (the extended protocol rejects it), so a `a; b` query here would fail on

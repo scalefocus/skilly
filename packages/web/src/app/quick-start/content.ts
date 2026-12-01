@@ -101,19 +101,36 @@ export const QUICK_START: QuickStartStep[] = [
       "Installing skills one at a time isn't the only route. If you use Claude Code, add a whole slice of the catalog as a plugin marketplace with a single command — there's one public marketplace, plus one for each team you belong to. The Marketplaces page lists every marketplace you can add and gives you the add command three ways (Terminal, Claude CLI, or a Settings file entry); the key in it is personal, and everything you've added is listed under My marketplaces in the account menu.",
     points: [
       "What you add is a group, not a single skill: a marketplace publishes one plugin per category — productivity, docs, and a general plugin for anything uncategorised — so one command brings the whole group at once. A skill from it is then invoked as /<category>:<skill> (on the public marketplace, /<category>:<namespace>-<skill>).",
-      "Or connect your agent over MCP: Claude Code, Claude Desktop, VS Code, and Cursor can talk to skilly directly. No credential goes into any config file — you sign in once in the browser, and from then on the agent can search the catalog, read skills, install them, and propose new ones for you. Revoke a connection any time from the MCP server page.",
+      "Or connect your agent over MCP: Claude Code, Claude Desktop, VS Code, and Cursor can talk to skilly directly. Step 5 shows how.",
       "Marketplaces need Claude Code; MCP needs an MCP-capable agent. Your administrator decides whether these are enabled for your registry.",
     ],
-    internalLinks: [
-      { label: "Marketplaces →", href: "/catalog/marketplaces" },
-      { label: "MCP server →", href: "/mcp-server" },
-    ],
+    internalLinks: [{ label: "Marketplaces →", href: "/catalog/marketplaces" }],
     image: "/quickstart/connect.png",
     alt: "The Marketplaces page listing the marketplaces you can add to Claude Code",
   },
   {
+    // §23 Step 5 — how to USE the MCP server, not just that it exists. Static like the rest of the
+    // page: no command here, because the command carries this registry's URL and, for some clients,
+    // a client ID (§77.9) — the MCP server page hands both out. The example requests each match a
+    // tool the server has (§29 "Tool surface"); the tool names are deliberately not printed.
     kind: "step",
     n: 5,
+    title: "Work with skilly from your agent",
+    lead:
+      "Once your agent is connected over MCP, you work with skilly by asking for things in plain words. Connecting takes three moves. Open MCP server from the account menu. Pick your client — Claude Code, Claude Desktop / claude.ai, VS Code or Cursor — and copy the command or configuration shown for it. Then, the first time the agent reaches skilly, a browser window asks you to sign in and approve the connection.",
+    points: [
+      "Then ask for what you need: “Search skilly for a skill that writes release notes.” “Show me what it does before I install it.” “Install it” — the agent gets the install command and runs it. “Which of my installed skills are out of date?”",
+      "You can contribute the same way: “Propose this folder as a new skill”, “Ask the registry for a skill that …”, or have the agent rate or comment on a skill. A proposal still goes to a human reviewer, and whatever the agent creates is marked as coming from an agent.",
+      "The agent works with exactly your permissions. It sees only the skills you can see, and it cannot approve proposals, administer the platform, or delete anything.",
+      "No password or token goes into any config file. Only clients your administrators approved can connect; some need a client ID, which the MCP server page puts in the snippet and which is not a secret. Revoke a connection any time on the same page.",
+    ],
+    internalLinks: [{ label: "MCP server →", href: "/mcp-server" }],
+    image: "/quickstart/mcp.png",
+    alt: "The MCP server page showing how to connect Claude Code, Claude Desktop, VS Code and Cursor",
+  },
+  {
+    kind: "step",
+    n: 6,
     title: "Manage what you've installed",
     lead:
       "My skills in the account menu opens Installed skills — everything you've added, newest first. From here you can re-copy a command, uninstall a skill, or reactivate one you removed.",
@@ -122,7 +139,7 @@ export const QUICK_START: QuickStartStep[] = [
   },
   {
     kind: "step",
-    n: 6,
+    n: 7,
     title: "Stay in the loop",
     lead:
       "skilly tells you when something you care about changes. The bell shows notifications — for example when a new version of a skill you maintain or installed ships — and What's new lists every product change, newest first.",
@@ -130,7 +147,7 @@ export const QUICK_START: QuickStartStep[] = [
     alt: "The notifications page in skilly",
   },
   {
-    // §23 / §31.5 — the exploration nudge, deliberately unnumbered so the consumer spine stays 1–6,
+    // §23 / §31.5 — the exploration nudge, deliberately unnumbered so the consumer spine stays 1–7,
     // and deliberately placed here: the reader has now met every part of skilly a badge refers to.
     // The Quick start badge is named tenselessly ("Completing this Quick start earns…") so the line
     // stays true for someone reopening the page months later. Habits badges (Night Shift, Weekend

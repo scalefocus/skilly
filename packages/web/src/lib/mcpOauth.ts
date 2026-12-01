@@ -1,27 +1,33 @@
-// The web tier's half of skilly's OAuth 2.1 authorization server (§29): open Dynamic Client
-// Registration and the authorize + consent leg. The token/revoke endpoints and the MCP endpoint
-// itself live on the WORKER — see §29 "Shape & placement".
+// The web tier's half of skilly's OAuth 2.1 authorization server (§29): the authorize + consent
+// leg, and the caller's own connections. The token/revoke endpoints and the MCP endpoint itself
+// live on the WORKER — see §29 "Shape & placement". Approving and managing clients is
+// lib/mcpClients.ts.
 //
 // The authorize leg has to be here for one reason: it needs the Auth.js/Entra session, which only
 // this package has. A signed-in user consents in one click; a signed-out one is sent through the
 // normal sign-in first and comes back to the same authorize URL.
 //
-// All policy (PKCE, redirect matching, resource indicators, TTLs) comes from @skilly/shared/oauth
-// so the two halves cannot drift.
+// Nothing registers itself (§77). A client exists because a platform admin approved it, and this
+// file serves APPROVED clients only: the client is checked before anything else in the request,
+// and before sign-in.
+//
+// All policy (PKCE, redirect matching, resource indicators, TTLs) comes from @skilly/shared so the
+// two halves cannot drift.
 import { pool } from "./db";
 import { appendAudit } from "./audit";
+import { cutClientId, recordClientRefusal } from "./mcpClientEvents";
 import {
   MCP_SCOPE,
   authCodeExpiry,
-  generateToken,
   hashToken,
+  isMcpClientApp,
+  looksLikeIdentityUrl,
   newOpaqueToken,
   redirectUriAllowed,
   resourceMatches,
   stripTrailingSlashes,
-  validateDcr,
-  type DcrClient,
-  type DcrRequest,
+  type McpClientApp,
+  type McpClientSource,
 } from "@skilly/shared";
 
 /** The registry's public base URL (no trailing slash) — the issuer and the resource root. */
@@ -38,46 +44,14 @@ export function canonicalResource(): string {
 export interface RegisteredClient {
   id: string;
   clientId: string;
+  /** The approved name: an admin typed it, or accepted it from the identity document. */
   clientName: string;
-  clientUri: string | null;
-  logoUri: string | null;
   redirectUris: string[];
   blocked: boolean;
-}
-
-/**
- * Register a client (RFC 7591). Registration is OPEN by design: a `client_id` grants nothing until
- * a human signs in with Entra and approves, so the consent screen — not an admin allowlist — is the
- * gate. Growth is bounded by the caller's rate limit, the worker's 7-day prune of never-used
- * registrations, and the admin block list.
- */
-export async function registerClient(
-  body: DcrRequest,
-  registeredIp: string | null,
-): Promise<{ ok: true; client: RegisteredClient } | { ok: false; error: string }> {
-  const parsed = validateDcr(body);
-  if (!parsed.ok) return parsed;
-  return { ok: true, client: await insertClient(parsed.client, registeredIp) };
-}
-
-async function insertClient(c: DcrClient, registeredIp: string | null): Promise<RegisteredClient> {
-  // A public, random client_id — it is an identifier, not a secret, but it should not be guessable
-  // (a guessable one lets someone impersonate a client on the consent screen).
-  const clientId = `mcp_${generateToken(18)}`;
-  const { rows } = await pool.query<{ id: string }>(
-    `insert into oauth_clients (client_id, client_name, client_uri, logo_uri, redirect_uris, software_id, software_version, registered_ip)
-     values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
-    [clientId, c.clientName, c.clientUri, c.logoUri, c.redirectUris, c.softwareId, c.softwareVersion, registeredIp],
-  );
-  return {
-    id: rows[0]!.id,
-    clientId,
-    clientName: c.clientName,
-    clientUri: c.clientUri,
-    logoUri: c.logoUri,
-    redirectUris: c.redirectUris,
-    blocked: false,
-  };
+  source: McpClientSource;
+  /** `approved_at` is set. Only a client that registered itself before §77 can be unapproved. */
+  approved: boolean;
+  app: McpClientApp | null;
 }
 
 export async function findClient(clientId: string): Promise<RegisteredClient | null> {
@@ -85,12 +59,13 @@ export async function findClient(clientId: string): Promise<RegisteredClient | n
     id: string;
     client_id: string;
     client_name: string;
-    client_uri: string | null;
-    logo_uri: string | null;
     redirect_uris: string[];
     blocked_at: string | null;
+    source: McpClientSource;
+    approved_at: string | null;
+    app: string | null;
   }>(
-    `select id, client_id, client_name, client_uri, logo_uri, redirect_uris, blocked_at
+    `select id, client_id, client_name, redirect_uris, blocked_at, source, approved_at, app
        from oauth_clients where client_id = $1`,
     [clientId],
   );
@@ -100,10 +75,11 @@ export async function findClient(clientId: string): Promise<RegisteredClient | n
         id: r.id,
         clientId: r.client_id,
         clientName: r.client_name,
-        clientUri: r.client_uri,
-        logoUri: r.logo_uri,
         redirectUris: r.redirect_uris ?? [],
         blocked: r.blocked_at != null,
+        source: r.source,
+        approved: r.approved_at != null,
+        app: isMcpClientApp(r.app) ? r.app : null,
       }
     : null;
 }
@@ -122,15 +98,29 @@ export type AuthorizeCheck =
   | { ok: true; client: RegisteredClient; request: AuthorizeRequest }
   /**
    * §49.5: EVERY malformed request renders the error page — the endpoint never redirects before
-   * consent. (It used to redirect protocol errors to a registered redirect_uri, which made it an open
-   * redirector for any self-registered client.) `code` is the OAuth error code for the page.
+   * consent. `code` is the OAuth error code for the page. `lead` is a sentence the page prints in
+   * bold ahead of `error`, and `printed` a value it prints as plain mono text, never as a link
+   * (§77.6: the identity URL an unapproved client sent).
    */
-  | { ok: false; error: string; code?: string };
+  | { ok: false; error: string; code?: string; lead?: string; printed?: string };
+
+/** A return address as it may appear in a log line: no query string (CLAUDE.md invariant #6). */
+function withoutQuery(redirectUri: string): string {
+  try {
+    const u = new URL(redirectUri);
+    return `${u.protocol}//${u.host}${u.pathname}`.slice(0, 200);
+  } catch {
+    return "an unreadable address";
+  }
+}
 
 /**
- * Validate an authorization request. When the client or redirect_uri can't be verified we must NOT
- * redirect (that would make skilly an open redirector); we render an error instead. Once the
- * redirect is verified, protocol errors go back to the client the normal way.
+ * Validate an authorization request. Nothing here redirects: when the client or redirect_uri can't
+ * be verified a redirect would make skilly an open redirector, so every failure renders a page.
+ *
+ * Order (§77.6): the duplicate-parameter guard, then THE CLIENT — unknown, blocked, or not approved
+ * — and only then the rest of the request. The caller signs the user in after all of it passes, so
+ * an unapproved client never reaches a sign-in page, let alone the consent screen.
  */
 export async function checkAuthorizeRequest(params: URLSearchParams): Promise<AuthorizeCheck> {
   // OAuth 2.1: a request parameter MUST NOT be supplied more than once. Fail closed on the error
@@ -146,11 +136,44 @@ export async function checkAuthorizeRequest(params: URLSearchParams): Promise<Au
   const redirectUri = params.get("redirect_uri") ?? "";
   if (!clientId) return { ok: false, error: "missing client_id" };
   const client = await findClient(clientId);
-  if (!client) return { ok: false, error: "unknown client_id — the client must register first" };
+  if (!client) {
+    if (looksLikeIdentityUrl(clientId)) {
+      // A tool presenting its published identity, which no admin has approved here. The page and
+      // the System log both name the URL, so an admin can find and approve it.
+      await recordClientRefusal("mcp_client_not_approved", "unknown_url", clientId, `reason=unknown_url client_id=${cutClientId(clientId)}`);
+      return {
+        ok: false,
+        lead: "This client isn't approved on this registry.",
+        error: "Ask a platform administrator to approve it on the Administration page:",
+        printed: cutClientId(clientId),
+      };
+    }
+    return {
+      ok: false,
+      lead: "This client isn't registered here.",
+      error: "Remove skilly from your MCP client and add it again from the MCP page.",
+    };
+  }
   if (client.blocked) return { ok: false, error: "this client has been blocked by an administrator" };
+  if (!client.approved) {
+    await recordClientRefusal("mcp_client_not_approved", "unreviewed", clientId, `reason=unreviewed client_id=${cutClientId(clientId)}`);
+    return {
+      ok: false,
+      lead: "This client registered itself before this registry required administrator approval",
+      error: ", so it can't be used to sign in. Remove skilly from your MCP client and add it again from the MCP page.",
+    };
+  }
   if (!redirectUri) return { ok: false, error: "missing redirect_uri" };
   if (!redirectUriAllowed(client.redirectUris, redirectUri)) {
-    return { ok: false, error: "redirect_uri does not match this client's registration" };
+    // How a vendor changing its callback shows up (§77.5 "A stale snapshot"): the admin sees it in
+    // the System log and refreshes or edits the client.
+    await recordClientRefusal(
+      "mcp_client_redirect_mismatch",
+      "redirect",
+      clientId,
+      `client_id=${cutClientId(clientId)} sent ${withoutQuery(redirectUri)}`,
+    );
+    return { ok: false, error: "redirect_uri does not match the return addresses approved for this client" };
   }
 
   const state = params.get("state");
@@ -303,10 +326,11 @@ export async function takeAuthorizeRequest(
 export interface ConnectionView {
   grantId: string;
   clientName: string;
-  clientUri: string | null;
   authorizedAt: string;
   lastUsedAt: string | null;
   blocked: boolean;
+  /** The client registered itself before §77 and no admin has approved it (§77.9). */
+  unreviewed: boolean;
 }
 
 /** The caller's own live grants — one row per connected client. */
@@ -314,12 +338,13 @@ export async function listConnections(userId: string): Promise<ConnectionView[]>
   const { rows } = await pool.query<{
     id: string;
     client_name: string;
-    client_uri: string | null;
     created_at: string;
     last_used_at: string | null;
     blocked_at: string | null;
+    unreviewed: boolean;
   }>(
-    `select g.id, c.client_name, c.client_uri, g.created_at, g.last_used_at, c.blocked_at
+    `select g.id, c.client_name, g.created_at, g.last_used_at, c.blocked_at,
+            (c.approved_at is null) as unreviewed
        from oauth_grants g join oauth_clients c on c.id = g.client_id
       where g.user_id = $1 and g.revoked_at is null
       order by coalesce(g.last_used_at, g.created_at) desc`,
@@ -328,10 +353,10 @@ export async function listConnections(userId: string): Promise<ConnectionView[]>
   return rows.map((r) => ({
     grantId: r.id,
     clientName: r.client_name,
-    clientUri: r.client_uri,
     authorizedAt: r.created_at,
     lastUsedAt: r.last_used_at,
     blocked: r.blocked_at != null,
+    unreviewed: r.unreviewed,
   }));
 }
 
@@ -388,52 +413,7 @@ export async function revokeAllUserGrants(db: typeof pool, userId: string): Prom
 }
 
 // ── Administration (§29 card) ───────────────────────────────────────────────────────────────────
-
-export interface AdminClientView {
-  id: string;
-  clientId: string;
-  clientName: string;
-  clientUri: string | null;
-  createdAt: string;
-  lastUsedAt: string | null;
-  blocked: boolean;
-  liveGrants: number;
-}
-
-export async function adminMcpStatus(): Promise<{ liveGrants: number; clients: AdminClientView[] }> {
-  const [grants, clients] = await Promise.all([
-    pool.query<{ n: string }>(`select count(*)::text as n from oauth_grants where revoked_at is null`),
-    pool.query<{
-      id: string;
-      client_id: string;
-      client_name: string;
-      client_uri: string | null;
-      created_at: string;
-      last_used_at: string | null;
-      blocked_at: string | null;
-      live_grants: string;
-    }>(
-      `select c.id, c.client_id, c.client_name, c.client_uri, c.created_at, c.last_used_at, c.blocked_at,
-              (select count(*)::text from oauth_grants g where g.client_id = c.id and g.revoked_at is null) as live_grants
-         from oauth_clients c
-        order by coalesce(c.last_used_at, c.created_at) desc
-        limit 200`,
-    ),
-  ]);
-  return {
-    liveGrants: Number(grants.rows[0]?.n ?? 0),
-    clients: clients.rows.map((c) => ({
-      id: c.id,
-      clientId: c.client_id,
-      clientName: c.client_name,
-      clientUri: c.client_uri,
-      createdAt: c.created_at,
-      lastUsedAt: c.last_used_at,
-      blocked: c.blocked_at != null,
-      liveGrants: Number(c.live_grants),
-    })),
-  };
-}
+// The client list and everything that creates, edits or deletes a client: lib/mcpClients.ts.
 
 /**
  * Block or unblock a client platform-wide. Blocking refuses its token exchanges and every MCP

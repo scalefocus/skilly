@@ -1,27 +1,18 @@
 "use client";
 // Administration → MCP server (§29). One master on/off toggle (ships ON), the two token lifetimes,
-// and the registered-client list with a per-client block control.
+// and the clients (§77.10 — McpClients.tsx): the ones approved to sign in, a form to add one, and
+// the ones that registered themselves before approval was required.
 //
 // The toggle is a KILL-SWITCH, not a purge: switching MCP off leaves every grant, refresh token and
-// registered client untouched — requests are simply refused with a clear message, and re-enabling
-// resumes everything with no re-authorization. That is why there is no org-wide "revoke all" button
-// here: a one-click mass purge's only outcome is re-onboarding the whole org. The per-client BLOCK
-// below is the incident control, and a user can revoke their own connection on /mcp-server.
+// client untouched — requests are simply refused with a clear message, and re-enabling resumes
+// everything with no re-authorization. That is why there is no org-wide "revoke all" button here: a
+// one-click mass purge's only outcome is re-onboarding the whole org. The per-client BLOCK is the
+// incident control, and a user can revoke their own connection on /mcp-server.
 import { useState } from "react";
 import { Pill, useApi } from "../../components/ui";
-import { useDateFmt } from "../../components/DateFormat";
 import { CollapsibleCard } from "./CollapsibleCard";
+import { McpClients, type AdminClient } from "./McpClients";
 
-interface AdminClient {
-  id: string;
-  clientId: string;
-  clientName: string;
-  clientUri: string | null;
-  createdAt: string;
-  lastUsedAt: string | null;
-  blocked: boolean;
-  liveGrants: number;
-}
 interface McpStatus {
   enabled: boolean;
   accessTtlMinutes: number;
@@ -30,7 +21,11 @@ interface McpStatus {
   maxResourceBytes: number;
   serverUrl: string;
   liveGrants: number;
-  clients: AdminClient[];
+  /** §77.12: approved (by an admin, or shipped by the release) — the only clients that can sign in. */
+  approvedClients: AdminClient[];
+  /** Registered themselves before approval was required, and not approved since. */
+  unreviewedClients: AdminClient[];
+  unreviewedTotal: number;
 }
 
 /** Bytes → a short MiB label for the placeholders. */
@@ -43,7 +38,6 @@ function toBytes(mbInput: string): number {
 }
 
 export function McpCard({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  const fmt = useDateFmt();
   const { data, reload } = useApi<McpStatus>("/api/admin/mcp");
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
@@ -72,30 +66,9 @@ export function McpCard({ open, onToggle }: { open: boolean; onToggle: () => voi
     }
   };
 
-  const block = async (c: AdminClient) => {
-    const verb = c.blocked ? "Unblock" : "Block";
-    if (!window.confirm(`${verb} ${c.clientName}? ${c.blocked ? "It will be able to connect again." : `Its ${c.liveGrants} live connection(s) will be refused, but not revoked.`}`)) return;
-    setBusy(true);
-    setFlash(null);
-    try {
-      const r = await fetch(`/api/admin/mcp/clients/${c.id}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ blocked: !c.blocked }),
-      });
-      const j = (await r.json().catch(() => ({}))) as { error?: string };
-      if (!r.ok) throw new Error(j.error ?? `Failed (${r.status})`);
-      reload();
-      setFlash({ tone: "ok", text: `${verb}ed ${c.clientName}.` });
-    } catch (e) {
-      setFlash({ tone: "danger", text: String((e as Error).message) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  // §77.10: the summary counts APPROVED clients — the ones that can be used to sign in.
   const summary = data
-    ? `${data.enabled ? "on" : "off"} · ${data.liveGrants} connection${data.liveGrants === 1 ? "" : "s"} · ${data.clients.length} client${data.clients.length === 1 ? "" : "s"}`
+    ? `${data.enabled ? "on" : "off"} · ${data.liveGrants} connection${data.liveGrants === 1 ? "" : "s"} · ${data.approvedClients.length} client${data.approvedClients.length === 1 ? "" : "s"}`
     : "…";
 
   return (
@@ -234,45 +207,14 @@ export function McpCard({ open, onToggle }: { open: boolean; onToggle: () => voi
         {data?.serverUrl}
       </p>
 
-      <div style={{ fontSize: 13, fontWeight: 500, margin: "0 0 8px" }}>Registered clients</div>
-      {data && data.clients.length === 0 && (
-        <p style={{ fontSize: 13, color: "var(--faint)", margin: 0 }}>
-          None yet. Clients register themselves when someone first connects; a registration that never leads to a
-          connection is pruned after 7 days.
-        </p>
+      {data && (
+        <McpClients
+          approved={data.approvedClients}
+          unreviewed={data.unreviewedClients}
+          unreviewedTotal={data.unreviewedTotal}
+          reload={reload}
+        />
       )}
-      <div style={{ display: "grid", gap: 8 }}>
-        {(data?.clients ?? []).map((c) => (
-          <div
-            key={c.id}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-              padding: "8px 10px",
-              border: "1px solid var(--line)",
-              borderRadius: "var(--radius-sm)",
-              flexWrap: "wrap",
-            }}
-          >
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 8 }}>
-                {c.clientName}
-                {c.blocked && <Pill tone="danger">blocked</Pill>}
-                {c.liveGrants > 0 && <Pill tone="muted">{c.liveGrants} connected</Pill>}
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--faint)", marginTop: 2, fontFamily: "var(--font-mono)" }}>
-                {c.clientId} · registered {fmt.date(c.createdAt)}
-                {c.lastUsedAt ? ` · last used ${fmt.dateTime(c.lastUsedAt)}` : " · never used"}
-              </div>
-            </div>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => block(c)}>
-              {c.blocked ? "Unblock" : "Block"}
-            </button>
-          </div>
-        ))}
-      </div>
     </CollapsibleCard>
   );
 }

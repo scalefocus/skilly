@@ -1,6 +1,11 @@
 // §29 Administration → MCP server: status for the admin card. Platform admin only.
+//
+// §77.12: the client list is three values — the clients an admin approved (or the release shipped),
+// the clients that registered themselves before approval was required and nobody has approved, and
+// how many of those there are in all (the card lists the 200 most recently used).
 import { currentAccess } from "../../../../lib/guard";
-import { adminMcpStatus, publicBaseUrl } from "../../../../lib/mcpOauth";
+import { publicBaseUrl } from "../../../../lib/mcpOauth";
+import { adminMcpStatus } from "../../../../lib/mcpClients";
 import { getPlatformSettings } from "../../../../lib/settings";
 import { pool } from "../../../../lib/db";
 
