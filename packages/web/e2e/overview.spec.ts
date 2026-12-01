@@ -7,7 +7,8 @@
 //
 // Read-only (PARALLEL in groups.ts). Other specs publish skills while this one runs, so every
 // assertion compares the page with the very responses the page itself received — never with a
-// second request, which could legitimately return a newer catalog.
+// second request, which could legitimately return a newer catalog, and never one response with
+// another: /api/stats is cached for 30 s and the listing is not, so the two can disagree.
 import { test, expect, devSignIn } from "./fixtures";
 import { awaitApi, gotoReady } from "./helpers/ready";
 
@@ -44,8 +45,12 @@ test.describe("overview stat row and Recently published", () => {
 
     // The listing the page loads is the 6-row "Recently published" feed — it can no longer be
     // what the tiles count, and it is never more than 6 rows.
+    //
+    // Deliberately NOT compared with stats.skills.total: the totals are as fresh as the facet cache
+    // (§10 — FACETS_CACHE_TTL_MS, 30 s by default) while the listing is read live, so for up to
+    // 30 s after another spec publishes a skill the feed legitimately holds a row the totals do not
+    // count yet. That the totals are true past the listing cap is catalog.dbtest.ts's job.
     expect(recent.skills.length).toBeLessThanOrEqual(6);
-    expect(recent.skills.length).toBeLessThanOrEqual(stats.skills.total);
   });
 
   test("Recently published lists the Latest sort's first rows, newest version first", async ({ page }) => {
