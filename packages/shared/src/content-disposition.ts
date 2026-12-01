@@ -46,7 +46,9 @@ function cleanStem(raw: unknown, hasExt: boolean): string {
 /** The route's extension, reduced to letters, digits and inner dots (`tar.gz`, `intoto.json`). */
 function cleanExt(ext: string | null | undefined): string {
   if (typeof ext !== "string") return "";
-  return ext.replace(/[^A-Za-z0-9.]/g, "").replace(/^\.+|\.+$/g, "").replace(/\.{2,}/g, ".");
+  // Split on dots and drop the empty parts: that removes leading and trailing dots and collapses
+  // runs in one linear pass. (A `\.+$` replace is quadratic on a long run of dots.)
+  return ext.replace(/[^A-Za-z0-9.]/g, "").split(".").filter(Boolean).join(".");
 }
 
 /** RFC 5987 `ext-value` payload: UTF-8 percent-encoding that leaves only attr-chars bare. */

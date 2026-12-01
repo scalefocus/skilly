@@ -115,6 +115,17 @@ test("the extension is the route's: only letters, digits and inner dots survive"
   assert.equal(attachmentDisposition("x", ""), 'attachment; filename="x"');
   assert.equal(attachmentDisposition("x", null), 'attachment; filename="x"');
   assert.match(attachmentDisposition("x", 'zip"; filename*=UTF-8\'\'y.html'), GRAMMAR);
+  assert.equal(attachmentDisposition("x", "...tar...gz..."), 'attachment; filename="x.tar.gz"');
+  assert.equal(attachmentDisposition("x", "..."), 'attachment; filename="x"');
+});
+
+test("a long run of dots in the extension is cleaned in linear time", () => {
+  // The shape a backtracking `\.+$` is quadratic on: a long run of dots that does not end the string.
+  const started = Date.now();
+  const v = attachmentDisposition("x", `tar${".".repeat(200_000)}gz`);
+  assert.equal(v, 'attachment; filename="x.tar.gz"');
+  assert.equal(attachmentDisposition("x", ".".repeat(200_000)), 'attachment; filename="x"');
+  assert.ok(Date.now() - started < 2000, "cleaning the extension must not backtrack");
 });
 
 test("every output matches the strict grammar and is accepted by the runtime's Headers", () => {
