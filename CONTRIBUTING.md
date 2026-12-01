@@ -2,7 +2,8 @@
 
 Thanks for your interest in improving skilly — an enterprise-grade, self-hosted registry for
 governing Anthropic-style `SKILL.md` agent skills. Bug reports, fixes, features, and doc
-improvements are all welcome.
+improvements are all welcome. Pull requests are open to collaborators only, so outside
+contributions start as an issue: see [How contributions land](#how-contributions-land).
 
 ## Ground rules
 
@@ -18,6 +19,22 @@ improvements are all welcome.
   and the non-negotiable invariants (immutable versions, append-only audit log, strict
   visibility filtering, SCIM-resolved roles, the pinned `npx skills add` install contract).
   PRs that violate an invariant will not be merged, however clean the code.
+
+## How contributions land
+
+Pull requests on this repository are open to **collaborators only**. If you are not one:
+
+1. **Open an issue** with the bug report or feature request template. For a bug, include a
+   reproduction and the behavior you expected.
+2. **Optionally, link a branch** in your fork with a proposed change. Following the checklist
+   below makes it quicker to land, but a maintainer may take a different approach.
+3. **A maintainer lands the change.** Behavior changes go through the spec first:
+   `SKILLY_SPEC.md` is updated and approved before any code, then the implementation ships with
+   its tests. If your code or tests are used, you are credited on the commit with a
+   `Co-authored-by` trailer, and the pull request is linked on your issue.
+
+Security issues are the exception: report them privately, as [SECURITY.md](./SECURITY.md)
+describes, never as an issue.
 
 ## Getting started
 
@@ -70,12 +87,14 @@ changelog entry.
 
 ## Commit and PR guidelines
 
+These apply to collaborators' pull requests and to any branch you link from an issue.
+
 - Subject format: `type(scope): summary (vX.Y.Z)` — e.g.
   `fix(catalog): close the sort dropdown on outside click (v1.112.1)`. The `(vX.Y.Z)` is the
   `APP_VERSION` the commit ships (omit for doc/infra-only changes).
 - Keep PRs small and focused; one logical change per PR.
 - CI must pass: typecheck, hermetic tests, the live-DB suite, the web production build, and
-  Helm chart lint. None of these jobs need secrets, so they run on fork PRs too.
+  Helm chart lint. None of these jobs need secrets.
 
 ## What not to do
 
