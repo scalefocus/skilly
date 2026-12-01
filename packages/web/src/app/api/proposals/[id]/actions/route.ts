@@ -5,13 +5,14 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "../../../../../lib/auth";
 import { resolveUserAccess } from "../../../../../lib/access";
 import { pool } from "../../../../../lib/db";
-import { moveProposal, performProposalAction, verifySubmissionPayload, resolveReuseSource, applyReuseToPayload, reviseFileFreezeError, type RevisionPayload } from "../../../../../lib/proposals";
+import { moveProposal, performProposalAction, verifySubmissionPayload, resolveReuseSource, applyReuseToPayload, reviseFileFreezeError, lockRevisionSlug, type RevisionPayload } from "../../../../../lib/proposals";
+import { checkSubmittedVersion, refusalResponse } from "../../../../../lib/submitValidation";
 import { enforceRateLimit } from "../../../../../lib/ratelimit";
 import { withSystemLog } from "../../../../../lib/apiLog";
 import { findDuplicateSkill } from "../../../../../lib/duplicate";
 import { verifyPointerSkill } from "../../../../../lib/pointerVerify";
 import { getDuplicateEnforcement } from "../../../../../lib/settings";
-import { isValidSemver, INVALID_TARGET_NAMESPACE_CODE, type ProposalAction } from "@skilly/shared";
+import { INVALID_TARGET_NAMESPACE_CODE, type ProposalAction } from "@skilly/shared";
 
 export const dynamic = "force-dynamic";
 
@@ -51,10 +52,13 @@ export const POST = withSystemLog("/api/proposals/[id]/actions", async function 
   const body = (await req.json()) as ActionBody;
   const proposalId = (await ctx.params).id;
 
-  // A revised semver is only meaningful on resubmit (§8); validate format here, strict-increase
-  // is enforced at accept (assertStrictlyIncreasing).
-  if (body.newSemver != null && body.action === "resubmit" && !isValidSemver(body.newSemver)) {
-    return Response.json({ error: "the version must be a valid semver (e.g. 1.2.3)" }, { status: 422 });
+  // A revised semver is only meaningful on resubmit (§8). It is validated like any submitted
+  // version (§78.3) and stored in normal form; strict-increase is enforced at accept
+  // (assertStrictlyIncreasing).
+  if (body.newSemver != null && body.action === "resubmit") {
+    const ver = checkSubmittedVersion(body.newSemver);
+    if (!ver.ok) return refusalResponse(ver.refusal);
+    body.newSemver = ver.version;
   }
 
   const isRevise = body.action === "revise";
@@ -91,6 +95,10 @@ export const POST = withSystemLog("/api/proposals/[id]/actions", async function 
     );
     const prev = rows[0];
     const existingKey = prev?.payload.artifactObjectKey ?? null;
+    // §78.4: no action changes a proposal's slug. The new revision carries the server's (the
+    // target skill's, or the previous revision's) from here on, so the payload checks and the
+    // duplicate detection below read the real slug — never the one the request sent.
+    if (prev) body.newPayload = await lockRevisionSlug(pool, { id: proposalId, target_skill_id: prev.target_skill_id }, body.newPayload);
 
     // §8 revise locks: the proposed semver never changes mid-review (tolerate an echoed
     // unchanged value), and a POINTER proposal's files are fully frozen — url/ref/subdir,

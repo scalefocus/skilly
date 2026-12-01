@@ -13,6 +13,7 @@ import { recordFirstDownload } from "../../../../../../lib/installs";
 import { enforceRateLimit } from "../../../../../../lib/ratelimit";
 import { isSkillVisible, isSameSiteFetch } from "@skilly/shared";
 import { canonicalSkillParams } from "../../../../../../lib/skillMoves";
+import { skillDownloadDisposition } from "../../../../../../lib/downloadNames";
 
 export const dynamic = "force-dynamic";
 
@@ -73,7 +74,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ ns: string; slu
     status: 200,
     headers: {
       "content-type": dl.contentType,
-      "content-disposition": `attachment; filename="${dl.filename}"`,
+      "content-disposition": skillDownloadDisposition(dl.stem, dl.ext), // §78.6
       "content-length": String(dl.bytes.length),
       "cache-control": "no-store",
     },

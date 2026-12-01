@@ -241,6 +241,9 @@ export async function retargetInTx(
   }
 
   const payload: RevisionPayload = structuredClone(input.newPayload ?? latest);
+  // §78.4: a move never changes the slug — an edited payload carries the previous revision's,
+  // whatever the request sent (a move is new-skill only, so there is no target skill to read).
+  payload.metadata.skillSlug = latest.metadata.skillSlug;
   const skillSlug = payload.metadata.skillSlug;
   // §74.4: `global` holds only org-wide skills — the route's payload check refuses an edited payload,
   // this one covers a move that sent none.

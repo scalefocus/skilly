@@ -26,7 +26,8 @@ import {
   isBlockedIp,
   isImportableName,
   isSkillsHubUrl,
-  isValidSemver,
+  normalizeVersion,
+  VERSION_TOO_LONG_MESSAGE,
   lastChangedByFolder,
   nestedSkillFolders,
   normalizeImportFolder,
@@ -365,7 +366,10 @@ function itemError(item: ImportItemInput, paths: ReadonlySet<string>): string | 
   if (!isImportableName(slug)) return `‹${slug}› isn't a valid skill slug`;
   if (!str(item.metadata?.title)) return "give the skill a title";
   if (!str(item.metadata?.description)) return "give the skill a description";
-  if (!isValidSemver(str(item.semver))) return `‹${str(item.semver)}› isn't a valid version (use semver, e.g. 1.0.0)`;
+  // §78.3: the one version check (valid semver, at most 64 characters) — with the import's own
+  // per-skill wording for an invalid one.
+  const ver = normalizeVersion(item.semver);
+  if (!ver.ok) return ver.error === VERSION_TOO_LONG_MESSAGE ? ver.error : `‹${str(item.semver)}› isn't a valid version (use semver, e.g. 1.0.0)`;
   const subdir = item.subdir ? normalizeImportFolder(item.subdir) : null;
   if (subdir) {
     const subErr = validateSubdir(subdir);

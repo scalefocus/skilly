@@ -6,6 +6,7 @@
 import { isSafeRelativePath } from "./validate.js";
 import { categoryNameError } from "./category.js";
 import { isValidSemver } from "./semver.js";
+import { isSkillSlug } from "./skill-slug.js";
 import { validateSubdir } from "./net.js";
 
 /** At most this many skills ticked per import (§64.1 decision 14) — equal to the daily AI draft cap. */
@@ -18,13 +19,11 @@ export const IMPORT_HISTORY_MAX_COMMITS = 2000;
 export const IMPORT_SKILL_MD_MAX_BYTES = 64 * 1024;
 
 /**
- * A SKILL.md `name` an import can use as the skill slug: lowercase letters, digits and hyphens,
- * starting with a letter or digit, at most 64 characters (the slug shape the MCP tools enforce).
+ * A SKILL.md `name` an import can use as the skill slug: the one skill slug shape (§78.4) —
+ * lowercase letters, digits and hyphens, starting with a letter or digit, at most 64 characters.
  */
-const IMPORT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
 export function isImportableName(name: string | null | undefined): boolean {
-  return typeof name === "string" && IMPORT_NAME_RE.test(name);
+  return isSkillSlug(name);
 }
 
 // ── Discovery (§64.3) ─────────────────────────────────────────────────────────────────────────

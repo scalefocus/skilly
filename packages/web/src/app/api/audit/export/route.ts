@@ -6,6 +6,7 @@
 import { currentAccess } from "../../../../lib/guard";
 import { AUDIT_EXPORT_CAP, countAudit, exportAuditRows, isAuditActorId, type AuditView } from "../../../../lib/audit";
 import { toCsv } from "../../../../lib/csv";
+import { auditExportDisposition } from "../../../../lib/downloadNames";
 
 export const dynamic = "force-dynamic";
 
@@ -43,11 +44,10 @@ export async function GET(req: Request) {
     { header: "after", value: (r) => r.after },
   ]);
 
-  const date = new Date().toISOString().slice(0, 10);
   return new Response(csv, {
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="skilly-audit-log_${date}.csv"`,
+      "content-disposition": auditExportDisposition(new Date()), // §78.6
       "x-total-matching": String(total),
       "x-exported-count": String(rows.length),
       "x-export-cap": String(AUDIT_EXPORT_CAP),

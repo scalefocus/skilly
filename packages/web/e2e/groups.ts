@@ -125,6 +125,7 @@ export const PARALLEL: readonly string[] = [
   "skill-detail.spec.ts",
   "slug-match-redirect.spec.ts",
   "smoke.spec.ts",
+  "submit-validation.spec.ts", // write-free: every request is refused with 422 before anything is stored (§78)
   "usage-analytics.spec.ts",
   "usage-header-search.spec.ts",
   "whats-new-coming-soon.spec.ts",

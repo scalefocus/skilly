@@ -21,6 +21,8 @@ export * from "./quality-status.js";
 export * from "./quality-db.js";
 export * from "./archive.js";
 export * from "./download.js";
+export * from "./content-disposition.js";
+export * from "./skill-slug.js";
 export * from "./metrics.js";
 export * from "./email-template.js";
 export * from "./notifications.js";

@@ -48,7 +48,9 @@ import {
   normalizeHarness,
   normalizeOriginUrl,
   normalizeSubdir,
-  parseSemver,
+  normalizeVersion,
+  isNormalVersion,
+  INVALID_VERSION_MESSAGE,
   runScanners,
   countContentRiskFindings,
   validateBundle,
@@ -737,7 +739,8 @@ async function resolveTarget(
     }
   | WriteFailure
 > {
-  if (!parseSemver(proposedSemver)) return fail(`"${proposedSemver}" is not a valid semver (e.g. 1.0.0)`);
+  // §78.3 guard: `createMcpProposal` normalized already; nothing else may reach the insert.
+  if (!isNormalVersion(proposedSemver)) return fail(INVALID_VERSION_MESSAGE);
   // §70.6: the live skill at <ns>/<slug> first, then a moved skill's old address (an alias).
   const { rows } = await pool.query<{ id: string; status: string; namespace_id: string; ns_slug: string; visibility: "org" | "namespace"; shared_namespace_ids: string[]; via_alias: boolean }>(
     `select s.id, s.status, s.namespace_id, n.slug as ns_slug, s.visibility, ${sharedNamespaceIdsSql("s")} as shared_namespace_ids, h.via_alias
@@ -866,6 +869,11 @@ export async function createMcpProposal(
   clientName: string,
   scanSeverity?: string,
 ): Promise<ProposeResult | WriteFailure> {
+  // §78.3: the one version check every write path runs — trimmed, valid semver, at most 64
+  // characters. What is stored (and compared against the skill's versions) is the normal form.
+  const ver = normalizeVersion(proposedSemver);
+  if (!ver.ok) return fail(ver.error);
+  proposedSemver = ver.version;
   // §70: an MCP proposal never moves a skill — the move fields are server-owned.
   stripMoveFields(payload.metadata);
   const target = await resolveTarget(pool, access, namespace, payload.metadata.skillSlug, proposedSemver);

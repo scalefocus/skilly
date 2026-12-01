@@ -12,6 +12,7 @@ import { withSystemLog } from "../../../lib/apiLog";
 import { aiDraftModelFromToken } from "../../../lib/qualityDraft";
 import { destinationConflict, loadNamespaceById } from "../../../lib/skillMoves";
 import { slugInDestinationMessage, SLUG_EXISTS_IN_DESTINATION_CODE } from "@skilly/shared";
+import { checkSubmittedVersion, checkNewSkillSlug, refusalResponse } from "../../../lib/submitValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +56,16 @@ export const POST = withSystemLog("/api/proposals", async function POST(req: Req
   if (limited) return limited;
 
   const body = (await req.json()) as CreateBody;
+  // §78.3 / §78.4: the version — and, for a NEW skill, the slug — are validated on the request
+  // alone, before anything is read or written. What is stored is the normal (trimmed) form.
+  const ver = checkSubmittedVersion(body?.semver);
+  if (!ver.ok) return refusalResponse(ver.refusal);
+  body.semver = ver.version;
+  if (!body.targetSkillSlug) {
+    const slug = checkNewSkillSlug(body.metadata?.skillSlug);
+    if (!slug.ok) return refusalResponse(slug.refusal);
+    body.metadata.skillSlug = slug.slug;
+  }
   const ns = (await pool.query<{ id: string }>(`select id from namespaces where slug = $1`, [body.namespaceSlug])).rows[0];
   if (!ns) return Response.json({ error: "namespace not found" }, { status: 404 });
 
@@ -78,6 +89,8 @@ export const POST = withSystemLog("/api/proposals", async function POST(req: Req
     const s = await findVisibleTargetSkill(pool, access, ns.id, body.targetSkillSlug);
     if (!s) return Response.json({ error: TARGET_NOT_FOUND }, { status: 404 });
     targetSkillId = s.id;
+    // §78.4: a new version's revision carries the TARGET skill's slug, whatever the request sent.
+    if (body.metadata && typeof body.metadata === "object") body.metadata.skillSlug = s.slug;
   } else if (body.metadata?.skillSlug) {
     const clash = await newSkillSlugClash(access, ns.id, body.metadata.skillSlug);
     if (clash) return clash;

@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "3.0.1",
+    date: "2026-12-01",
+    summary:
+      "A skill's version and slug are now checked when you propose or publish: a version that isn't valid semver (like 1.2.3), or a new skill's slug outside lowercase letters, digits and hyphens, is refused with a message that says why. Downloaded bundles and files always get a safe file name, which closes a reported security issue.",
+  },
+  {
     version: "3.0.0",
     date: "2026-12-01",
     summary:
