@@ -6,6 +6,7 @@
 import { currentAccess } from "../../../../lib/guard";
 import { SYSTEM_EVENT_EXPORT_CAP, countSystemEvents, exportSystemEventRows, type SystemEventView } from "../../../../lib/systemLog";
 import { toCsv } from "../../../../lib/csv";
+import { systemLogExportDisposition } from "../../../../lib/downloadNames";
 
 export const dynamic = "force-dynamic";
 
@@ -40,11 +41,10 @@ export async function GET(req: Request) {
     { header: "source", value: (r) => r.source },
   ]);
 
-  const date = new Date().toISOString().slice(0, 10);
   return new Response(csv, {
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="skilly-system-log_${date}.csv"`,
+      "content-disposition": systemLogExportDisposition(new Date()), // §78.6
       "x-total-matching": String(total),
       "x-exported-count": String(rows.length),
       "x-export-cap": String(SYSTEM_EVENT_EXPORT_CAP),

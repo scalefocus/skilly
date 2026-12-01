@@ -8,6 +8,7 @@ import { pool } from "../../../../../lib/db";
 import { getProposalDetail } from "../../../../../lib/proposals";
 import { s3ArtifactStore } from "../../../../../lib/objectStore";
 import { enforceRateLimit } from "../../../../../lib/ratelimit";
+import { proposalArtifactDisposition } from "../../../../../lib/downloadNames";
 
 export const dynamic = "force-dynamic";
 
@@ -36,12 +37,17 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
 
   const bytes = await s3ArtifactStore().get(key);
   const fmt = sniffFormat(bytes);
-  const slug = latest!.payload.metadata?.skillSlug ?? "proposal";
-  const filename = `${slug}-${detail.proposedSemver}-rev${latest!.revisionNo}.${fmt.ext}`;
   return new Response(new Uint8Array(bytes), {
     headers: {
       "content-type": fmt.mime,
-      "content-disposition": `attachment; filename="${filename}"`,
+      // §78.6: the slug and version are STORED values — the shared helper cleans and encodes them,
+      // and the extension is the one sniffed here, so neither can shape the header or the file type.
+      "content-disposition": proposalArtifactDisposition({
+        slug: latest!.payload.metadata?.skillSlug,
+        version: detail.proposedSemver,
+        revisionNo: latest!.revisionNo,
+        ext: fmt.ext,
+      }),
       "content-length": String(bytes.length),
       "cache-control": "no-store",
     },

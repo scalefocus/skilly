@@ -13,6 +13,7 @@ import { pool } from "../../../../../lib/db";
 import { getProposalDetail } from "../../../../../lib/proposals";
 import { enforceRateLimit } from "../../../../../lib/ratelimit";
 import { loadBundleEntries, listBundleFiles, isTextFile } from "../../../../../lib/bundleBrowse";
+import { bundleEntryDisposition } from "../../../../../lib/downloadNames";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +56,6 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   if (!entry) return Response.json({ error: "file not found in bundle" }, { status: 404 });
 
   const bytes = new Uint8Array(entry.bytes);
-  const filename = (path.split("/").pop() || "file").replace(/["\\]/g, "");
   // Never serve bundle content as an active type: text goes back as text/plain (inline), everything
   // else as an attachment. nosniff stops the browser guessing a richer type — a stored .html/.svg
   // can never execute.
@@ -72,7 +72,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   return new Response(bytes, {
     headers: {
       "content-type": "application/octet-stream",
-      "content-disposition": `attachment; filename="${filename}"`,
+      // §78.6: the entry's own file name, through the shared helper — a name outside ASCII (which
+      // the runtime refuses in a header, a 500 before) now travels in `filename*`.
+      "content-disposition": bundleEntryDisposition(path),
       "content-length": String(bytes.length),
       "x-content-type-options": "nosniff",
       "cache-control": "no-store",

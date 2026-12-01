@@ -17,6 +17,7 @@ import {
   listRemoteRefs,
   normalizeOriginUrl,
   normalizeSubdir,
+  normalizeVersion,
   slugReservedMessage,
   toolError,
   toolJson,
@@ -821,8 +822,12 @@ export async function callTool(
     case "propose_pointer_skill":
     case "propose_hosted_skill": {
       const nsSlug = s(args, "namespace");
-      const semver = s(args, "semver");
-      if (!nsSlug || !semver) return toolError("namespace and semver are required");
+      const rawSemver = s(args, "semver");
+      if (!nsSlug || !rawSemver) return toolError("namespace and semver are required");
+      // §78.3: refused here, before a hosted bundle is ingested for a version that can't be stored.
+      const ver = normalizeVersion(rawSemver);
+      if (!ver.ok) return toolError(ver.error);
+      const semver = ver.version;
       const ns = await findNamespace(pool, nsSlug);
       if (!ns) return toolError(`no such namespace: ${nsSlug}`);
       if (!(await getProposalsOpen(pool)) && !caller.access.isPlatformAdmin && !caller.access.namespaceRoles.has(ns.id)) {

@@ -5,7 +5,8 @@ import { currentAccess } from "../../../../../../../lib/guard";
 import { authorizeOverview, exportUserOverview, overviewExportCounts, recordOverviewExport } from "../../../../../../../lib/userOverview";
 import { withSystemLog } from "../../../../../../../lib/apiLog";
 import { enforceRateLimit } from "../../../../../../../lib/ratelimit";
-import { OVERVIEW_EXPORTS_PER_HOUR, overviewExportFilename } from "@skilly/shared/user-overview";
+import { OVERVIEW_EXPORTS_PER_HOUR } from "@skilly/shared/user-overview";
+import { overviewExportDisposition } from "../../../../../../../lib/downloadNames";
 import { APP_VERSION } from "@skilly/shared/version";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +27,7 @@ export const GET = withSystemLog("/api/admin/users/[id]/overview/export", async 
     headers: {
       "content-type": "application/json; charset=utf-8",
       // The id and the UTC date — never the person's name or email (§76.9).
-      "content-disposition": `attachment; filename="${overviewExportFilename(subject.id, new Date())}"`,
+      "content-disposition": overviewExportDisposition(subject.id, new Date()), // §78.6
       "cache-control": "no-store",
     },
   });

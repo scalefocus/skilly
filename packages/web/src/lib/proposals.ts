@@ -64,6 +64,13 @@ import {
   SLUG_EXISTS_IN_DESTINATION_CODE,
   SLUG_RESERVED_CODE,
   RETARGETABLE_STATES,
+  isNormalVersion,
+  isSkillSlug,
+  InvalidVersionError,
+  INVALID_VERSION_CODE,
+  INVALID_VERSION_MESSAGE,
+  INVALID_SLUG_CODE,
+  INVALID_SLUG_MESSAGE,
 } from "@skilly/shared";
 import {
   applySkillMove,
@@ -248,16 +255,45 @@ export async function findVisibleTargetSkill(
   access: EffectiveAccess,
   namespaceId: string,
   skillSlug: string,
-): Promise<{ id: string; status: "active" | "archived" } | null> {
+): Promise<{ id: string; status: "active" | "archived"; slug: string } | null> {
+  // A non-string slug can't address a skill (and must never reach the driver as an array/object).
+  if (typeof skillSlug !== "string") return null;
   const row = (
-    await db.query<{ id: string; status: "active" | "archived"; namespace_id: string; visibility: "org" | "namespace"; shared_namespace_ids: string[] }>(
-      `select s.id, s.status, s.namespace_id, s.visibility, ${sharedNamespaceIdsSql("s")} as shared_namespace_ids
+    await db.query<{ id: string; slug: string; status: "active" | "archived"; namespace_id: string; visibility: "org" | "namespace"; shared_namespace_ids: string[] }>(
+      `select s.id, s.slug, s.status, s.namespace_id, s.visibility, ${sharedNamespaceIdsSql("s")} as shared_namespace_ids
          from skills s where s.namespace_id = $1 and s.slug = $2`,
       [namespaceId, skillSlug],
     )
   ).rows[0];
   if (!row || !isSkillVisible(access, { namespaceId: row.namespace_id, visibility: row.visibility, sharedNamespaceIds: row.shared_namespace_ids })) return null;
-  return { id: row.id, status: row.status };
+  // `slug` is the STORED slug — what a new-version submission's revision carries (§78.4).
+  return { id: row.id, status: row.status, slug: row.slug };
+}
+
+/**
+ * §78.4 — the slug of every revision AFTER the first is the server's, not the request's: the
+ * target skill's slug on a new-version proposal, the previous revision's on a new-skill one. This
+ * is what makes §8's "slug locked on revise / resubmit / reviewer edit" a server rule. Returns a
+ * copy; a payload with no metadata is returned untouched (the caller's own checks reject it).
+ */
+export async function lockRevisionSlug(
+  db: Pool | PoolClient,
+  proposal: { id: string; target_skill_id: string | null },
+  payload: RevisionPayload,
+): Promise<RevisionPayload> {
+  if (!payload?.metadata || typeof payload.metadata !== "object") return payload;
+  let slug: string | undefined;
+  if (proposal.target_skill_id) {
+    slug = (await db.query<{ slug: string }>(`select slug from skills where id = $1`, [proposal.target_skill_id])).rows[0]?.slug;
+  }
+  if (slug === undefined) {
+    slug = (await db.query<{ slug: string | null }>(
+      `select payload->'metadata'->>'skillSlug' as slug from proposal_revisions where proposal_id = $1 order by revision_no desc limit 1`,
+      [proposal.id],
+    )).rows[0]?.slug ?? undefined;
+  }
+  if (slug === undefined || payload.metadata.skillSlug === slug) return payload;
+  return { ...payload, metadata: { ...payload.metadata, skillSlug: slug } };
 }
 
 /**
@@ -724,9 +760,20 @@ async function choosesIcon(db: PoolClient, meta: ProposalMetadata, targetSkillId
 }
 
 export async function createProposal(pool: Pool, input: CreateProposalInput): Promise<{ id: string }> {
+  // §78.3 guard: every route validates first; this is what makes a path that forgot fail closed.
+  if (!isNormalVersion(input.proposedSemver)) throw new InvalidVersionError();
   const client = await pool.connect();
   try {
     await client.query("begin");
+    // §78.4: a NEW VERSION's first revision carries the target skill's stored slug, whatever the
+    // caller sent — the rule later revisions follow too (lockRevisionSlug). Done here, at the one
+    // place every proposal is created, so routed publishes and promotions follow it as well.
+    if (input.targetSkillId && input.payload?.metadata) {
+      const slug = (await client.query<{ slug: string }>(`select slug from skills where id = $1`, [input.targetSkillId])).rows[0]?.slug;
+      if (slug !== undefined && input.payload.metadata.skillSlug !== slug) {
+        input = { ...input, payload: { ...input.payload, metadata: { ...input.payload.metadata, skillSlug: slug } } };
+      }
+    }
     // §70: a new version may move the skill; the column mirrors the revision. A routed direct
     // publish whose publisher stands for the owner starts at the destination stage (§70.5).
     const destinationId = (input.targetSkillId && input.payload.metadata.destinationNamespaceId) || null;
@@ -1089,6 +1136,9 @@ export async function performProposalAction(
       await client.query("rollback");
       return { ok: false, status: 404, error: "proposal not found" };
     }
+    // §78.4: whatever slug a revise / resubmit / reviewer edit / Move & accept sent, the new
+    // revision carries the server's — done first, so every check below reads the real slug.
+    if (input.newPayload) input = { ...input, newPayload: await lockRevisionSlug(client, p, input.newPayload) };
 
     // §74.3 Move & accept: pin the revision on screen, move the new-skill proposal (one revision,
     // the re-target, the thread clean-up, the audit row), then accept it below against the NEW
@@ -1158,6 +1208,11 @@ export async function performProposalAction(
     }
     const ownerStageMoveAccept = input.action === "accept" && decision.to === AWAITING_DESTINATION;
     const destinationStageAccept = input.action === "accept" && p.state === AWAITING_DESTINATION;
+    // §78.3 guard: a resubmit stores only a version already in normal form (the route normalizes).
+    if (input.action === "resubmit" && input.newSemver != null && !isNormalVersion(input.newSemver)) {
+      await client.query("rollback");
+      return { ok: false, status: 422, error: INVALID_VERSION_MESSAGE, code: INVALID_VERSION_CODE };
+    }
 
     // Revision-pinned accept (§8 anti-swap): checked BEFORE any reviewer-edit revision is
     // appended, so the pin refers to what the reviewer actually inspected. A proposer revise
@@ -1176,6 +1231,17 @@ export async function performProposalAction(
         await client.query("rollback");
         return { ok: false, status: 409, error: "the proposal changed since you reviewed it — a newer revision exists; review the current revision and accept again" };
       }
+      // §78.5: rows written before versions were validated on write are re-checked here, before
+      // any gate runs or anything is published. The messages never repeat the stored value.
+      if (!isNormalVersion(p.proposed_semver)) {
+        await client.query("rollback");
+        return {
+          ok: false,
+          status: 422,
+          error: "this proposal's version isn't a valid semver. Request changes so the proposer can resubmit with a valid one",
+          code: INVALID_VERSION_CODE,
+        };
+      }
       // §8 slug match, re-checked at accept: a NEW-skill proposal (never a promotion) whose slug a
       // same-slug active skill now uses — visible to the PROPOSER, as of now (a racing proposal
       // accepted first, a target-namespace edit, a new grant). The slug is locked on revise/resubmit,
@@ -1187,6 +1253,17 @@ export async function performProposalAction(
         const lp = await latestPayload(client, input.proposalId);
         if (!lp.promotedFromSkillVersionId) {
           const slug = lp.metadata?.skillSlug;
+          // §78.5: the slug of a skill this accept would CREATE must have the slug shape. (A
+          // promotion carries a slug the server read from the source skill, and is not checked.)
+          if (!isSkillSlug(slug)) {
+            await client.query("rollback");
+            return {
+              ok: false,
+              status: 422,
+              error: "this proposal's skill slug isn't valid. Reject it so the proposer can propose the skill again under a valid slug",
+              code: INVALID_SLUG_CODE,
+            };
+          }
           await lockSlugForCreate(client, slug);
           const matches = await findSlugMatches(proposerAccess ?? (await resolveUserAccessById(p.submitted_by)), slug, client);
           if (matches.length > 0) {
@@ -1789,6 +1866,10 @@ async function liveGrantTargets(client: PoolClient, ownerNamespaceId: string, id
 }
 
 export async function materializeVersion(client: PoolClient, input: MaterializeInput): Promise<MaterializeResult> {
+  // §78.5 guard: accept and direct publish have already refused with a 422; this keeps any other
+  // caller from putting a version that is not in normal form into `skill_versions` or — on the
+  // pointer path, which never ran the strictly-increasing check — into `pending_mirrors`.
+  if (!isNormalVersion(input.semver)) throw new InvalidVersionError();
   const { payload } = input;
   const meta = payload.metadata;
   const isPointer = !!payload.pointer;
@@ -1965,7 +2046,8 @@ export type DirectPublishResult =
       scanPending?: boolean; scanPendingReason?: ScanVerdictReason;
       /** §8 slug match found inside the publish transaction (a race the route's pre-check missed);
        *  §70 the slug taken at a move's destination, or reserved by an alias. */
-      code?: typeof SLUG_EXISTS_CODE | typeof SLUG_EXISTS_IN_DESTINATION_CODE | typeof SLUG_RESERVED_CODE; matches?: Omit<SlugMatch, "skillId">[];
+      code?: typeof SLUG_EXISTS_CODE | typeof SLUG_EXISTS_IN_DESTINATION_CODE | typeof SLUG_RESERVED_CODE | typeof INVALID_VERSION_CODE | typeof INVALID_SLUG_CODE;
+      matches?: Omit<SlugMatch, "skillId">[];
     };
 
 /**
@@ -2009,12 +2091,21 @@ export async function directPublish(
     routeOverrides?: boolean;
   },
 ): Promise<DirectPublishResult> {
+  // §78.5: the publish route validated already; this is the guard for every other caller (the bulk
+  // import). Checked on the input alone, before anything is read or created.
+  if (!isNormalVersion(input.semver)) return { ok: false, status: 422, error: INVALID_VERSION_MESSAGE, code: INVALID_VERSION_CODE };
   const ns = (await pool.query<{ id: string; require_review: boolean }>(`select id, require_review from namespaces where slug = $1`, [input.namespaceSlug])).rows[0];
   if (!ns) return { ok: false, status: 404, error: "namespace not found" };
   if (!canDirectPublish(input.access, ns.id, ns.require_review)) {
     return { ok: false, status: 403, error: "direct publish not permitted here — submit a proposal for review instead" };
   }
-  const existing = (await pool.query<{ id: string }>(`select id from skills where namespace_id = $1 and slug = $2`, [ns.id, input.payload.metadata.skillSlug])).rows[0];
+  const rawSlug: unknown = input.payload.metadata?.skillSlug;
+  const existing = typeof rawSlug === "string"
+    ? (await pool.query<{ id: string }>(`select id from skills where namespace_id = $1 and slug = $2`, [ns.id, rawSlug])).rows[0]
+    : undefined;
+  // §78.4/§78.5: a publish that would CREATE a skill needs a slug of the slug shape. An existing
+  // skill's slug is never checked, so any skill can still take a new version.
+  if (!existing && !isSkillSlug(rawSlug)) return { ok: false, status: 422, error: INVALID_SLUG_MESSAGE, code: INVALID_SLUG_CODE };
 
   // §37.4: gate-tripping CONTENT-RISK findings (only those — other scanners keep the old ungated
   // behavior) send a member's publish to review, and make an override holder confirm.
@@ -2327,6 +2418,8 @@ export async function promoteToGlobal(
   ).rows;
   const latest = resolveLatest(vers.map((v) => v.semver));
   if (!latest) return { ok: false, status: 409, error: "skill has no published stable version to promote" };
+  // §78.3: the promotion's version is one the server read, and passes the same guard as any other.
+  if (!isNormalVersion(latest)) return { ok: false, status: 422, error: "this skill's latest version isn't a valid semver, so it can't be promoted" };
   const lv = vers.find((v) => v.semver === latest)!;
 
   const globalNs = (await pool.query<{ id: string }>(`select id from namespaces where slug = 'global'`)).rows[0]!;

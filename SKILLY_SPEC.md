@@ -208,7 +208,7 @@ Core entities (Postgres). Field lists are indicative, not exhaustive.
 - `id` (bigserial), `skill_id`, `namespace_id` (denormalized for the namespace aggregate), `actor_user_id` (always set — views are authenticated), `created_at`. Append-only analytics of **skill-detail views**. Installs are NOT duplicated here — they're read from `access_log` (the git clone). Both FKs cascade (user → SET NULL).
 
 ### `proposals`
-- `id`, `target_namespace_id` (changes only through a §74 move of a new-skill proposal, the §70.7 re-route, or the §72 re-homing of a closed proposal), `target_skill_id` (nullable — null = new skill), `proposed_semver`, `state` (`proposed` | `under_review` | `changes_requested` | `awaiting_destination` | `accepted` | `rejected` — `awaiting_destination` only for a move, §70.3), the **move columns** (`destination_namespace_id`, `owner_accepted_by`, `owner_accepted_at`, `owner_accepted_revision`; migration 0112, §70.11), `submitted_by`, `materialized_version_id` (nullable, set on accept), `decision_reason`, `ai_draft_model` (nullable text — the model that drafted the submitted files through §44; set once at creation from a valid `aiDraftToken`, never changed or cleared; migration 0088), `import_id` (nullable — the repository import it came from, §64; set at creation, never changed; migration 0105), the **review-assignment columns** (`assignee_id`, `assigned_by`, `assignment_changed_at`, `turn_started_at`, `turn_due_at`, `turn_escalate_at`, `turn_reminded_at`, `turn_escalated_at`; migration 0106, §65.9), `created_at`, `updated_at`.
+- `id`, `target_namespace_id` (changes only through a §74 move of a new-skill proposal, the §70.7 re-route, or the §72 re-homing of a closed proposal), `target_skill_id` (nullable — null = new skill), `proposed_semver` (valid semver in normal form, enforced by the code that writes it and not by a constraint, §78.3; rows written before §78 shipped were not checked), `state` (`proposed` | `under_review` | `changes_requested` | `awaiting_destination` | `accepted` | `rejected` — `awaiting_destination` only for a move, §70.3), the **move columns** (`destination_namespace_id`, `owner_accepted_by`, `owner_accepted_at`, `owner_accepted_revision`; migration 0112, §70.11), `submitted_by`, `materialized_version_id` (nullable, set on accept), `decision_reason`, `ai_draft_model` (nullable text — the model that drafted the submitted files through §44; set once at creation from a valid `aiDraftToken`, never changed or cleared; migration 0088), `import_id` (nullable — the repository import it came from, §64; set at creation, never changed; migration 0105), the **review-assignment columns** (`assignee_id`, `assigned_by`, `assignment_changed_at`, `turn_started_at`, `turn_due_at`, `turn_escalate_at`, `turn_reminded_at`, `turn_escalated_at`; migration 0106, §65.9), `created_at`, `updated_at`.
 - **Original submission stored immutably**; reviewer edits tracked as revisions.
 
 ### `skill_path_aliases` (migration 0112, detailed in §70.11)
@@ -930,7 +930,7 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
 
 ## 7. Versioning, channels, withdrawal
 
-- **Semver, proposer-supplied**, validated **well-formed + strictly increasing**; duplicates/downgrades rejected. No auto-increment.
+- **Semver, proposer-supplied**, validated **well-formed + strictly increasing**; duplicates/downgrades rejected. No auto-increment. *Well-formed* is the shape in §78.3 (SemVer 2.0.0, at most 64 characters, stored trimmed). It is checked on every path that writes a version, and again at accept (§78.5).
 - **Immutable** versions; a fix = a new version.
 - A version need not change the content: a **metadata-only re-version** (§8 *Keep current files*) reuses the previous latest-stable artifact byte-for-byte under a new semver — a normal version in every way (own immutable tag, `latest` repoint if highest stable, watcher notifications, no special marker).
 - **Channels via semver prerelease tags:** `1.2.0-beta.1` (beta) vs `1.2.0` (stable). `latest` = highest **stable**; `@beta`/explicit opt-in for prereleases.
@@ -1067,6 +1067,7 @@ owner's accept and publication, **Awaiting destination** (§70.3).
   - **Hidden collisions → reviewer alert.** When the only same-slug skill is one the submitter cannot see, the submission proceeds as a new skill. The review page alerts a reviewer who **can** see one — *"A skill with this slug already exists: ‹ns›/‹slug›"*, linked — evaluated at the reviewer's own visibility through the same `.../duplicate-check` surface as the duplicate alert; the reviewer decides. Because the accept re-check runs at the **proposer's** visibility, a skill hidden from the proposer never blocks accept: accepting creates a second same-slug skill, which is allowed.
 - **Duplicate detection → redirect to a new version.** A NEW-skill submission that duplicates a skill the submitter can already see (including a restricted skill **shared with** one of the submitter's namespaces, §42) is steered to **propose a new version** of the existing one instead of creating a second copy. Two identities, both **active-only** and **visibility-scoped** (invariant #3 — a duplicate the submitter can't see never blocks them, but is surfaced to the reviewer who can): **pointer** = same slug + same **normalized origin URL** (`normalizeOriginUrl`) + same subdir, cross-namespace (a *different* slug for the same repo is allowed — a deliberate fork/rename); **hosted** = a byte-identical **content set** — `content_sha256`, a packaging-independent digest (`contentDigest`: sha256 over the sorted per-file sha256 of raw bytes, filenames/layout/junk disregarded), so a re-exported bundle still matches even though its whole-archive `artifact_sha256` differs. `content_sha256` is computed at upload (hosted) and mirror (pointer), stored on `skill_versions`, and **backfilled** from object storage by a leader-only worker sweep. It runs **after** the slug match (previous bullet), which already redirects every same-slug case the submitter can see — so the pointer identity now only adds the reviewer-side alert for a same-slug pointer hidden from the submitter, and the hosted identity catches identical content under a **different** slug. New-**version** proposals are exempt (they intentionally target an existing skill). **Enforcement** is a platform setting `duplicate_proposal_enforcement` (Administration → Duplicate proposals), default **`block`**: the propose form disables submit and `POST /api/proposals`/`/api/publish` return **409** with the match; **`warn`** lets it through with an advisory notice. The slug match (previous bullet) is always hard regardless. The redirect **carries over** the source the submitter already provided — the staged bundle / pointer fields transition in place into the (slug-locked) new-version flow as an **explicitly supplied source** (so *Keep current files* is off), no re-upload. Reviewers are alerted on the review page (with a link to the existing skill) in both modes, evaluated at the reviewer's own visibility.
 - **Pointer proposals are verified at submit time.** Before a pointer (external-git) proposal or direct publish is accepted by the API, skilly confirms the source actually resolves to a `SKILL.md` at the pinned ref + folder — the same resolution the mirror uses (the literal `<subdir>/SKILL.md`, else a folder named after the skill containing one). If it doesn't (wrong URL/ref/folder, or a repo with no `SKILL.md`), the submission is **rejected with 422** and a clear message *before* the proposal is created — rather than dead-lettering at mirror time (the worker's `cloneAndPack` only throws "no SKILL.md found …" on accept). The check is a lightweight, SSRF-hardened partial clone (`--depth 1 --no-checkout --filter=blob:none` + `ls-tree`, identical transport/DNS-rebind guards to the §6 mirror and the ref pre-check) in the web tier; skills-hub registry URLs (fetched via the registry API, not git) skip it. Deeper validation (frontmatter, `name == slug`, scan) still runs at mirror/accept.
+- **The version and the slug are validated at submit (§78).** A proposal or direct publish whose version is not valid semver (§78.3), or whose new skill's slug is outside the slug shape (§78.4), is refused with **422** (`invalid_version` / `invalid_slug`) before anything is stored. The slug of a new-version proposal, and of every later revision of any proposal, is set by the server; the request's value is ignored, which makes the slug lock below a server rule. Accept re-checks both stored values, so a proposal written before this rule cannot be published with an invalid one (§78.5).
 - **A flagged direct publish goes to review (§37.4).** When a direct publish's content-risk findings trip the override gate, a submitter without override authority is routed into an ordinary proposal (`routed_reason = 'content_risk'`, **202**), and a submitter with it must confirm an audited override (**409** first). A direct pointer publish fetches the pinned folder's contents for this check; a failed fetch routes to review.
 - **Policy rules gate accepts and route direct publishes (§47).** When an **enforced** policy rule applies (platform rules, plus the target namespace's), accept trips the gate on a violation and also when there is no current verdict. The override is the same confirm-with-reason dialog (reason required), and **platform rules can be overridden only by Platform Admins**. A direct publish by someone who couldn't override every applicable enforced rule is routed to review (`routed_reason = 'policy'`, **202**). The content-risk routing above runs first and wins when both apply.
 - **Pinned-ref default is source-aware.** For a **git** origin the pinned ref defaults to the **`main` branch** — the conventional default branch, and the common case for a repo that publishes no version tags — rather than the proposed version. For a **skills-hub origin** the `main` default never applies (the registry has no branches — §6): the form pins the registry's **latest version** as soon as the pre-check resolves it, and the field's label/placeholder switch to version language. The live ref pre-check (`GET /api/pointer/refs`) validates either way: for git it lists the repo's real branches/tags, for skills-hub the registry's **published versions**; if the typed ref doesn't exist upstream the form warns (`<ref> isn't a branch or tag in this repo — mirroring will fail. Pick one that exists` / the version-flavored equivalent) and offers quick-picks. A ref the proposer typed **deliberately** is never overridden; clearing the field restores the source's default. Server-side, a skills-hub pointer whose ref is not a version is rejected with **422** (§6 `validateSkillsHubRef`).
@@ -1097,7 +1098,7 @@ owner's accept and publication, **Awaiting destination** (§70.3).
 - Gated by namespace-scoped reviewer authority: **Namespace Admins review their namespace; Platform Admins review anything.**
 - Reviewers can: inspect (instructions, metadata, bundled scripts, scan report, the **AI pre-review** — §46, advisory, with per-finding Agree/Dismiss), edit (metadata, SKILL.md, visibility, the **shared-namespaces list** — add or strip grantee namespaces, §42; on a new-version proposal the **destination namespace** of a move, owner stage only, §70.3), **move a new-skill proposal to another namespace** (a hand-off to that namespace's reviewers, or move and accept for someone who reviews both, §74), request changes, accept (publish), reject (notify with reason). A move proposal needs a second accept from the **destination's** reviewers, who can accept, request changes or reject but not edit (§70.3).
 - **Assignment and the review target (§65).** A reviewer can **assign** an open proposal to one reviewer of its namespace (themselves included). Start review claims an unassigned proposal for the reviewer who clicks it. Assignment is advisory: every reviewer can still act on the proposal. When a namespace sets a **review target** in business days, each proposal waiting on reviewers shows a due date. A worker sweep reminds the assignee (or the namespace's admins) when it passes, and escalates once at twice the target. The queue gains *Assigned to me*, *Unassigned* and *Overdue* filters.
-- **Bundle file browser (hosted uploads):** the review page shows the uploaded bundle's full directory tree (`GET /api/proposals/:id/files`); a reviewer can read any **text** file inline and **download** the rest, to inspect every file before approving. Same access gate as the proposal detail (reviewer of the namespace or the submitter). Content is served `text/plain`/attachment with `nosniff` so a stored `.html`/`.svg` can never execute, and paths must match a real extracted entry (no traversal). Pointer proposals with a **fresh** source have no skilly-stored bundle pre-accept, so they link out to the upstream repo instead; a pointer **Keep-current-files** proposal (§8) *does* have one — the reused mirror tarball — and gets the same file browser as a hosted upload.
+- **Bundle file browser (hosted uploads):** the review page shows the uploaded bundle's full directory tree (`GET /api/proposals/:id/files`); a reviewer can read any **text** file inline and **download** the rest, to inspect every file before approving. Same access gate as the proposal detail (reviewer of the namespace or the submitter). Content is served `text/plain`/attachment with `nosniff` so a stored `.html`/`.svg` can never execute, and paths must match a real extracted entry (no traversal). The attachment's filename, like the whole-bundle download's, is built by the shared helper (§78.6). Pointer proposals with a **fresh** source have no skilly-stored bundle pre-accept, so they link out to the upstream repo instead; a pointer **Keep-current-files** proposal (§8) *does* have one — the reused mirror tarball — and gets the same file browser as a hosted upload.
 - **File-change view for reviewers.** For a **new-version** proposal the review surface highlights **what changed in the files** against a baseline — the skill's **latest stable active version** (the bytes `main`/"latest" serves and that *Keep current files* reuses); a version proposed *below* current latest, or a prerelease, still diffs against **latest stable**. Every path is classified **added / modified / removed / unchanged** by comparing **per-file content hash** (the same per-file sha256 that feeds `content_sha256`, §8); a **rename shows as a remove + an add** (no rename detection). A top summary reads **"+X added · ~Y modified · −Z removed"**. This is the same surface for **hosted and pointer** proposals — only the byte source differs (below).
   - **Text vs binary.** *Text/Markdown* files (decided by the **same rule the bundle file browser uses** to read-inline vs download) render an inline **unified (single-column) line diff**, server-computed and read-only. **All other** files show the **status badge only** — no diff. A diff is **skipped** past a size cap (**> ~500 KB** or **> ~2,000 changed lines**, or otherwise undiffable), shown as *"modified — too large to diff; download to compare"*.
   - **Hosted.** Both file trees are skilly-stored (baseline artifact + the staged/reused bundle), so classification and diffs come straight from the object store — no re-scan, no upstream contact.
@@ -1881,6 +1882,7 @@ REST under `/api`, **session-authenticated** (Auth.js/Entra — there is **no PA
 - **Moving a new-skill proposal (§74.11):** `POST /api/proposals/:id/actions` gains the `move` action `{ targetNamespaceId, newPayload?, note? }` (200 `{ state, targetNamespaceSlug, canRead }`), and `accept` an optional `targetNamespaceId` (Move & accept, one transaction; the caller must review both namespaces). `GET /api/proposals/:id` gains `moveTargets` (`[{ id, slug, displayName, canReview, blocked }]`) and `moveTargetsLimited`. **403** not a reviewer · **404** invisible · **409** `proposal_decided` / `slug_exists_in_destination` · **422** `not_a_new_skill_proposal` / `invalid_target_namespace`.
 - `DELETE /api/proposals/:id` — permanently delete a proposal (reviewer of its namespace; any state except `accepted`). Housekeeping, silent, audited (`proposal.deleted`); cleans the review conversation + pointer scan + dangling notifications. §8.
 - `GET /api/proposals/:id/files` (bundle browser, §8), `.../artifact`, `.../duplicate-check`, `GET|POST /api/proposals/:id/messages` (review discussion, §24).
+- **Submit validation (§78.7):** `POST /api/proposals` and `POST /api/publish` answer **422** `invalid_version` / `invalid_slug`; `POST /api/proposals/:id/actions` answers **422** `invalid_version` on `resubmit`, and **422** `invalid_version` / `invalid_slug` on `accept` of a proposal whose stored value is not valid. `metadata.skillSlug` is ignored on a new-version request and in every `newPayload`. Every download's `Content-Disposition` comes from the shared helper (§78.6).
 - **Policy rules (§47.11):**
   - **Rules:** `GET /api/policy/rules?ns=<slug>[&all=1]`; `POST /api/policy/rules`; `PATCH /api/policy/rules/:id` (writes a new revision); `PUT /api/policy/rules/:id/state`; `DELETE /api/policy/rules/:id` (**409 `cited`**); `GET /api/policy/rules/:id/revisions`.
   - **Skill flags:** `GET /api/skills/:ns/:slug/policy?semver=` (owner card); `POST /api/skills/:ns/:slug/policy/dismiss`.
@@ -2854,6 +2856,11 @@ responsibilities. Hardening that pins or clarifies invariants here:
   - No change to the supported filter grammar or to legitimate Entra provisioning traffic — this is
     parser hardening only, closing code-scanning alert
     [#10](https://github.com/scalefocus/skilly/security/code-scanning/10).
+- **Submitted identifiers and download filenames (§78):** a proposal's version and a new skill's
+  slug are validated on every write path by one shared function each, and re-checked at accept.
+  Every `Content-Disposition` header is built by one shared helper that cleans and encodes the
+  name (RFC 6266 / RFC 5987). No route concatenates a filename, so no stored byte can end the
+  quoted string, add a parameter or choose the extension of a download.
 - **Transport/headers**: a **nonce-based, per-request CSP** on document responses (`frame-ancestors
   'none'`, `object-src 'none'`, `base-uri 'self'`, `default-src 'self'`), plus `X-Frame-Options: DENY`,
   `nosniff`, `Referrer-Policy: no-referrer`, HSTS, and `Cache-Control: no-store` on `/api/*`. The
@@ -19680,3 +19687,268 @@ No new table and no platform setting.
   - **The refusal page repeats the identity URL it was sent.** It reveals nothing the caller did
     not supply.
   - **Two vendor hosts are approved at upgrade** (`vscode.dev`, `claude.ai`), as §77.8 explains.
+
+---
+
+## 78. Proposal versions, skill slugs and download filenames
+
+A security review (December 2026) reported **header injection through an unvalidated proposal
+version**. `POST /api/proposals` stored `semver` exactly as sent, and the bundle download put it,
+unescaped, inside the quoted filename of its `Content-Disposition` header. A version containing a
+double quote ended the filename early, and a `filename*` parameter after it let the submitter
+choose the name and extension under which a reviewer's browser saved the bundle. The response
+stayed `application/zip` with `nosniff`, so nothing ran in the browser. The risk was a reviewer
+opening a file whose name misstated what it was.
+
+Checking the code against the report found the same gap in three neighbouring places. This
+section closes all four:
+
+- the **skill slug** is part of the same filename, and the web propose and direct-publish paths
+  did not validate it (the MCP tools and the repository import did);
+- the **slug lock** on revise, resubmit and a reviewer's edit (§8) was a rule of the form only.
+  The server stored whatever slug the request carried;
+- **accept never checked the version** of a pointer proposal. A hosted accept of an invalid
+  version failed with a 500.
+
+Where this section differs from §3, §7, §8, §15 or §22, this section is authoritative. Those
+sections are edited to match.
+
+### 78.1 Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | **The version is validated on every path that writes one**, by one shared function. An invalid version is refused with 422 and nothing is stored. | The report's first remediation. One function, so the paths cannot drift apart. |
+| 2 | **A version is at most 64 characters.** Surrounding whitespace is trimmed before the check, and the trimmed value is what is stored. | The grammar set no length limit. 64 is the limit a usage report already puts on a version (§68.5). The forms send the field as typed. |
+| 3 | **The skill slug is validated on the web paths too**, and the server sets the slug of a new-version proposal and of every later revision. | It reaches the same header and the same catalog row as the version. "Locked" has to be a server rule. |
+| 4 | **Accept re-checks the stored version and slug.** | Rows written before this release were never checked, and an accept must not publish one. The reviewer gets a 422 that says what to do, not a 500. |
+| 5 | **One shared helper builds every `Content-Disposition` header.** No route concatenates a filename. | The report's second remediation. No stored byte can end the quoted string or add a parameter, whatever a write path let through. |
+| 6 | **A download is never refused because of a stored name.** The helper replaces what the header cannot carry. | The report suggested a 400 in place of a 500. A reviewer must still be able to read a bundle to decide on its proposal, so the name is made safe and the download is served. |
+| 7 | **No database constraint and no migration.** The check lives in the functions that write the row, in both processes. | A `CHECK` would also fire on every later update of an old row, so an old proposal with an invalid version could no longer be rejected. The helper already makes old rows harmless. |
+| 8 | **No form change.** The propose and resubmit forms show the server's message. | The forms already show a submit error. Inline validation is a separate change. |
+
+### 78.2 What the review asked for, and what skilly does
+
+| Remediation in the report | Outcome |
+|---|---|
+| Validate `semver` against semantic-version syntax on write and reject anything that does not match | §78.3, on every write path, with a length limit. |
+| Stop building the header by concatenation: derive the filename from server-controlled values, or percent-encode it through an RFC 6266 helper | Both. The version and slug are validated or set by the server (§78.3, §78.4), and every header goes through the helper (§78.6). |
+| Return 400 rather than 500 when a stored value cannot be rendered into a header | No stored value can fail to render (decision 6), so no download answers 500 or 400 for that reason. An accept of a stored invalid version answers 422 (§78.5). |
+
+### 78.3 The version on write
+
+**Shape.** A version is a string that, once surrounding whitespace is trimmed, is **1 to 64
+characters** long and matches the SemVer 2.0.0 grammar: `MAJOR.MINOR.PATCH`, an optional
+`-prerelease`, an optional `+build`. This is the grammar §7 already used. There is no `v` prefix.
+A value that is not a string is invalid. The trimmed value is the **normal form**: it is what is
+stored, compared and tagged.
+
+`@skilly/shared/semver` exports the one function every path calls. It returns the normal form or
+an error. `isValidSemver` keeps its meaning for reading stored values.
+
+**Paths.** The two submit routes and `resubmit` validate right after authentication and the rate
+limit, before they read or write anything for the request. The import and the MCP tools validate
+where they already checked the version:
+
+| Path | Field |
+|---|---|
+| `POST /api/proposals` | `semver` |
+| `POST /api/publish` | `semver` |
+| `POST /api/proposals/:id/actions`, action `resubmit` | `newSemver`, when present |
+| `POST /api/propose/import` (§64.6) | each skill's `semver` |
+| MCP `propose_pointer_skill` and `propose_hosted_skill` (§29) | the version argument |
+
+A `revise` still cannot change the version (§8). A `newSemver` that differs from the stored one is
+refused as before.
+
+**Refusal.** **422** `{ error, code: "invalid_version" }`. The message is *"the version must be a
+valid semver (e.g. 1.2.3)"*, or *"the version must be at most 64 characters"* for an over-long
+one. The import keeps its per-skill message (§64.6) and the MCP tools return the text as a tool
+error.
+
+**Guard.** The functions that insert a proposal or change its version (`createProposal` and the
+resubmit update in web, the MCP insert in the worker) refuse a version that is not already in
+normal form, and store nothing. A promotion to global (§8) and a direct publish routed to review
+(§37.4, §47.7, §70.5) reach `createProposal` with a version the server read or already validated,
+and pass the same guard. A route that forgets to validate therefore fails closed.
+
+### 78.4 The skill slug on write
+
+**Shape.** Lowercase letters, digits and hyphens, starting with a letter or digit, **1 to 64
+characters**: `^[a-z0-9][a-z0-9-]{0,63}$`. This is the shape the repository import requires
+(§64), and the git gateway serves no slug outside that character set. Surrounding whitespace is
+trimmed first. The slug is **not** lowercased, because a hosted bundle's `SKILL.md` `name` must
+equal it exactly (§6). One shared predicate holds the rule, and the import's check becomes that
+predicate.
+
+- **A new skill.** On `POST /api/proposals` without `targetSkillSlug`, and on `POST /api/publish`
+  when the caller can see no skill with that slug in the namespace, `metadata.skillSlug` must have
+  the shape. Otherwise **422** `{ error, code: "invalid_slug" }` with *"the skill slug must be
+  lowercase letters, digits and hyphens, start with a letter or digit, and be at most 64
+  characters"*. A missing or non-string slug is invalid. The answer depends only on the request
+  and on skills the caller can see (invariant #3).
+- **A new version.** On `POST /api/proposals` with `targetSkillSlug`, the server sets
+  `metadata.skillSlug` to the target skill's slug and ignores the request's value.
+  `POST /api/publish` finds its target by that slug, so the value is the stored slug already. An
+  existing skill's slug is not checked against the shape, so a new version of any existing skill
+  can still be proposed.
+- **Later revisions.** On `revise`, `resubmit`, a reviewer's edit, a §74 `move` and Move & accept,
+  the server sets the new revision's slug: the target skill's slug for a new-version proposal,
+  and the previous revision's slug for a new-skill proposal. The request's value is ignored. No
+  action changes a proposal's slug.
+
+### 78.5 Accept re-checks what is stored
+
+`accept` checks the stored values after its authority and state checks, and before the scan and
+policy gates and before anything is written. This covers Move & accept (§74) and both stages of a
+move (§70.3).
+
+- The proposal's stored version must be in normal form (§78.3). Otherwise **422**
+  `invalid_version`: *"this proposal's version isn't a valid semver. Request changes so the
+  proposer can resubmit with a valid one"*. Whitespace around an otherwise valid version counts as
+  invalid here. The proposer's resubmit stores it trimmed.
+- For a new-skill proposal that is not a promotion, the latest revision's slug must have the
+  shape (§78.4). Otherwise **422** `invalid_slug`: *"this proposal's skill slug isn't valid.
+  Reject it so the proposer can propose the skill again under a valid slug"*. A promotion carries
+  a slug the server read from the source skill and is not checked.
+
+Neither message repeats the stored value.
+
+Every other action works on such a proposal as before: start review, request changes, reject,
+revise, assign, move and delete. It can always be sent back or closed.
+
+`directPublish` runs the same two checks on its input before it creates anything. The publish
+route has already validated, so this is the guard for its other caller, the bulk import (§64.6).
+With both in place, no version reaches `skill_versions` or the mirror queue (`pending_mirrors`)
+unless it is in normal form, on the hosted and the pointer path alike.
+
+### 78.6 Download filenames
+
+One pure helper in `@skilly/shared` builds every `Content-Disposition` value. Routes pass it a
+name. No route writes `filename="…"` itself. The helper never throws, whatever it is given.
+
+A name has two parts: a **stem**, and an optional **extension** that the route chose (`zip`,
+`tar.gz`, `skill`, `bin`, `csv`, `json`, `intoto.json`). Only the stem is cleaned and shortened.
+The extension is appended after it unchanged, so a stored value never decides the extension.
+
+1. **Clean the stem.** Control characters (C0, DEL, C1, U+2028, U+2029), `/`, `\` and unpaired
+   surrogates each become `_`. Surrounding whitespace is trimmed. A stem that is empty, or only
+   dots and spaces, becomes `download`. A stem longer than 150 characters is cut to 150. When the
+   route passed no extension and the stem ends in a dot and 1 to 16 letters or digits, that ending
+   is kept.
+2. **Fallback**, the quoted `filename="…"`. The clean name with every character outside `A–Z`,
+   `a–z`, `0–9`, space, `.`, `_`, `+` and `-` replaced by `_`. The quoted string therefore never
+   holds `"`, `\`, `;`, `%` or a byte outside ASCII.
+3. **Extended**, `filename*=UTF-8''…` (RFC 5987). Added only when the fallback differs from the
+   clean name. It is the clean name percent-encoded as UTF-8, leaving bare only the characters RFC
+   5987 allows there (letters, digits and ``! # $ & + - . ^ _ ` | ~``).
+
+The value is `attachment; filename="<fallback>"`, followed by `; filename*=UTF-8''<extended>` when
+step 3 applies. The fallback always comes first, which is what the in-app CSV download reads.
+
+| Route | Stem | Extension |
+|---|---|---|
+| `GET /api/proposals/:id/artifact` | `<slug>-<version>-rev<n>`, from the latest revision's slug (`proposal` when it has none) and the stored version | sniffed from the bytes: `zip`, `tar.gz` or `bin` |
+| `GET /api/proposals/:id/files?path=…`, as an attachment | the entry's file name (the last path segment) | none |
+| `GET /api/skills/:ns/:slug/download` | `<slug>-<semver>` | the resolved one (§6, §10) |
+| `GET /api/skills/:ns/:slug/versions/:semver/statement` | `<slug>-<semver>`, or the variant form (§73.8) | `intoto.json` |
+| `GET /api/audit/export`, `GET /api/system-log/export` | the dated name, as today | `csv` |
+| `GET /api/admin/users/:id/overview/export` | the name of §76.9, as today | `json` |
+
+Names that were already plain do not change. Two things do:
+
+- **A stored value from before this release.** A proposal whose stored version is
+  `1.0.0"; filename*=UTF-8''x.html; y="` downloads with
+  `filename="my-skill-1.0.0__ filename__UTF-8__x.html_ y__-rev1.zip"`, plus a `filename*` that
+  carries the same text percent-encoded. Either way the saved file ends in `.zip`.
+- **A bundle entry with a name outside ASCII.** A binary file named in Cyrillic used to fail the
+  download with a 500, because the runtime refuses such a byte in a header. It now downloads under
+  its own name through `filename*`.
+
+Status codes, bodies and the other headers of these routes do not change.
+
+### 78.7 API changes
+
+- `POST /api/proposals`: **422** `invalid_version`, **422** `invalid_slug`. `metadata.skillSlug`
+  is ignored on a request with `targetSkillSlug`.
+- `POST /api/publish`: **422** `invalid_version`, **422** `invalid_slug`.
+- `POST /api/proposals/:id/actions`:
+  - `resubmit`: **422** `invalid_version`. The refusal existed without a code, and a `newSemver`
+    that was not a string was a 500;
+  - `accept`: **422** `invalid_version` or `invalid_slug` for a stored value that is not valid
+    (§78.5). A hosted accept of such a version was a 500, and a pointer accept went through;
+  - `newPayload.metadata.skillSlug` is ignored on every action.
+- `POST /api/propose/import`: the 64-character limit applies to each skill's version.
+- MCP `propose_pointer_skill` and `propose_hosted_skill`: the version is trimmed and limited to 64
+  characters. Their slug rule (2 to 63 characters, lowercased) is unchanged. Every slug it accepts
+  has the shape of §78.4.
+- Download routes: the `Content-Disposition` value only (§78.6).
+- No new audit action, no notification, no data model change and no migration.
+
+### 78.8 Tests (ship with the change)
+
+- **Unit (shared):**
+  - the version function: stable, prerelease and build forms pass; surrounding whitespace is
+    trimmed; `v1.2.3`, `1.2`, an empty string, 65 characters, a quote, a semicolon, a line break
+    inside the value, a character outside ASCII, and a number, an object and `null` each fail; 64
+    characters pass;
+  - the slug predicate: an uppercase letter, an underscore, a leading hyphen, a quote, an empty
+    string and 65 characters each fail; 1 and 64 characters pass;
+  - the header helper: a plain name comes back unchanged with no `filename*`; the report's
+    payload; CR, LF and the other control characters; a Cyrillic name gives an ASCII fallback and
+    the right `filename*`; an unpaired surrogate; an empty stem; a 10 000-character stem keeps the
+    route's extension; a stem with no extension keeps its own short ending;
+  - for a table of hostile inputs, every output matches the strict grammar of §78.6 and is
+    accepted by the runtime's `Headers`.
+- **Unit (web):**
+  - the name each of the seven routes passes to the helper, including the proposal bundle name
+    for a stored hostile version and slug;
+  - the submit check the routes share: the normal form for a valid version and slug, and the
+    `422 { error, code }` body for each refusal, which never repeats the submitted value.
+- **Integration (web + DB):**
+  - `createProposal` and `materializeVersion` refuse a version that is not in normal form and
+    write nothing;
+  - a new-version submission is stored with the target skill's slug, whatever the request sent;
+  - `revise`, `resubmit` and a reviewer's edit that send another slug store the earlier one;
+  - `resubmit` with an invalid `newSemver` leaves the proposal unchanged;
+  - `accept` of a seeded proposal with an invalid stored version answers 422 `invalid_version`
+    and materializes nothing, hosted and pointer. The same proposal can then be sent back and
+    rejected;
+  - `accept` of a seeded new-skill proposal with an invalid slug answers 422 `invalid_slug`;
+  - `directPublish` refuses an invalid version and an invalid new slug, and writes nothing to
+    `skill_versions` or `pending_mirrors`.
+- **Unit (worker, against the scriptable fake pool like the other MCP propose tests):** the MCP
+  proposing tools trim the version, compare a new version in normal form, refuse 65 characters
+  and issue no query at all for an invalid one.
+- **e2e (API level, signed in — `submit-validation.spec.ts`):** `POST /api/proposals` with the
+  report's payload as `semver` answers 422 `invalid_version`. A new skill whose slug holds a quote
+  answers 422 `invalid_slug`. `POST /api/publish` answers the same two, and `resubmit` refuses an
+  invalid `newSemver` before it looks at the proposal. No proposal exists afterwards.
+
+### 78.9 Release
+
+- `APP_VERSION` takes a **patch** bump. No migration and no configuration change.
+- The changelog entry says that a version that isn't valid semver, or a slug outside lowercase
+  letters, digits and hyphens, is now refused when a skill is proposed or published, with a
+  message that says why, and that downloaded bundles and files always get a safe file name.
+
+### 78.10 Out of scope and accepted trade-offs
+
+- **Out of scope:**
+  - a database constraint or trigger on `proposals.proposed_semver` (decision 7);
+  - inline validation in the propose and resubmit forms (decision 8);
+  - rewriting or closing stored proposals whose version or slug is not valid. They stay as they
+    are and cannot be accepted (§78.5);
+  - the slug sent to the upload endpoints (`/api/uploads`, chunked). It is only compared with
+    `SKILL.md`'s `name` (§6) and is not what a proposal stores;
+  - the MCP tools' own slug rule;
+  - `isValidSemver`'s tolerance of surrounding whitespace when it reads a stored value.
+- **Accepted trade-offs:**
+  - **A valid semver longer than 64 characters is refused.**
+  - **A stored version with whitespace around it must be resubmitted** before its proposal can be
+    accepted.
+  - **A new skill cannot be proposed on the web with a slug outside the shape**, such as one with
+    an uppercase letter or an underscore. The git gateway never served such a skill.
+  - **A browser that ignores `filename*` saves the fallback name**, in which punctuation and
+    letters outside ASCII are underscores. Current browsers use `filename*`.
+  - **A stem is cut at 150 characters.** Only a bundle entry's own file name or a stored value
+    from before this release can be that long.

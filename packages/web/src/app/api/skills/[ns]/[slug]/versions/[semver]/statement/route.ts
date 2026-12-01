@@ -10,6 +10,7 @@ import { currentAccess } from "../../../../../../../../lib/guard";
 import { enforceRateLimit } from "../../../../../../../../lib/ratelimit";
 import { canonicalSkillParams } from "../../../../../../../../lib/skillMoves";
 import { statementPayload, visibleSkillForVersion } from "../../../../../../../../lib/signing";
+import { statementDisposition } from "../../../../../../../../lib/downloadNames";
 
 export const dynamic = "force-dynamic";
 
@@ -37,11 +38,10 @@ export async function GET(req: Request, ctx: { params: Promise<{ ns: string; slu
       ? payload.statements.find((s) => s.variant && s.variant.inputsSha256.startsWith(want.toLowerCase()) && /^[0-9a-f]{8}$/i.test(want))
       : payload.statements.find((s) => !s.variant);
     if (!st) return Response.json({ error: "not found" }, { status: 404 });
-    const name = st.variant ? `${skill.slug}-${semver}.variant-${st.variant.inputsSha256.slice(0, 8)}.intoto.json` : `${skill.slug}-${semver}.intoto.json`;
     return new Response(JSON.stringify(st.envelope, null, 2) + "\n", {
       headers: {
         "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${name.replace(/[^A-Za-z0-9._+-]/g, "_")}"`,
+        "Content-Disposition": statementDisposition(skill.slug, semver, st.variant ? st.variant.inputsSha256.slice(0, 8) : null), // §78.6
         "Cache-Control": "no-store",
       },
     });

@@ -12,7 +12,10 @@ import { s3ArtifactStore } from "./objectStore";
 import { extractBundle } from "./bundle";
 
 export interface SkillDownload {
-  filename: string;
+  /** `<slug>-<semver>` — the route hands it, with `ext`, to the shared header helper (§78.6). */
+  stem: string;
+  /** The resolved extension (`skill`, `zip`, `tar.gz`, …) — always chosen here, never stored text. */
+  ext: string;
   contentType: string;
   bytes: Buffer;
 }
@@ -68,6 +71,8 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
         ? "tar.gz"
         : fallbackDownloadExt({ isPointer, toolHarness: skill.tool_harness }));
 
+  const stem = `${skillSlug}-${row.semver}`;
+
   // Explicit format request (§6 "Pointer download format choice"): `tar.gz` streams the stored
   // tarball verbatim; `skill` serves zip-backed bytes verbatim under the .skill name (a .skill IS
   // a zip) or re-packs a gzip tarball into a zip. Re-packing goes through extractBundle, so the
@@ -75,11 +80,11 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
   // stripping) apply to this one decompress-on-our-side path.
   if (format === "tar.gz") {
     if (sniffed !== "gzip") throw new DownloadFormatError("this version's bundle is not a tarball — download it as .skill instead");
-    return { filename: `${skillSlug}-${row.semver}.tar.gz`, contentType: downloadContentType("tar.gz"), bytes: stored };
+    return { stem, ext: "tar.gz", contentType: downloadContentType("tar.gz"), bytes: stored };
   }
   if (format === "skill") {
     if (sniffed !== "gzip") {
-      return { filename: `${skillSlug}-${row.semver}.skill`, contentType: downloadContentType("skill"), bytes: stored };
+      return { stem, ext: "skill", contentType: downloadContentType("skill"), bytes: stored };
     }
     let entries;
     try {
@@ -89,11 +94,12 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
     }
     const zip = new AdmZip();
     for (const f of entries) zip.addFile(f.path, Buffer.isBuffer(f.bytes) ? f.bytes : Buffer.from(f.bytes));
-    return { filename: `${skillSlug}-${row.semver}.skill`, contentType: downloadContentType("skill"), bytes: zip.toBuffer() };
+    return { stem, ext: "skill", contentType: downloadContentType("skill"), bytes: zip.toBuffer() };
   }
 
   return {
-    filename: `${skillSlug}-${row.semver}.${ext}`,
+    stem,
+    ext,
     contentType: downloadContentType(ext),
     bytes: stored,
   };

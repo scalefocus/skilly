@@ -12,6 +12,7 @@ import { verifyPointerSkill } from "../../../lib/pointerVerify";
 import { getDuplicateEnforcement } from "../../../lib/settings";
 import { aiDraftModelFromToken } from "../../../lib/qualityDraft";
 import { withSystemLog } from "../../../lib/apiLog";
+import { checkSubmittedVersion, checkNewSkillSlug, refusalResponse } from "../../../lib/submitValidation";
 
 export const dynamic = "force-dynamic";
 
@@ -47,13 +48,29 @@ export const POST = withSystemLog("/api/publish", async function POST(req: Reque
   if (limited) return limited;
 
   const b = (await req.json()) as Body;
+  // §78.3: the version is validated on the request alone, before anything is read or written.
+  const ver = checkSubmittedVersion(b?.semver);
+  if (!ver.ok) return refusalResponse(ver.refusal);
+  b.semver = ver.version;
+  // §78.4: the slug is trimmed first, so a padded slug addresses the skill it names rather than
+  // looking like a new one. Whether it must have the slug shape is decided below, once we know
+  // if the caller can see a skill by that name here.
+  if (typeof b.metadata?.skillSlug === "string") b.metadata.skillSlug = b.metadata.skillSlug.trim();
+  const sentSlug = typeof b.metadata?.skillSlug === "string" ? b.metadata.skillSlug : null;
   const ns = (await pool.query<{ id: string; require_review: boolean }>(`select id, require_review from namespaces where slug = $1`, [b.namespaceSlug])).rows[0];
   // Target skill (new-version publish) — also gates keep-current-files (§8), which only makes
   // sense when re-versioning an existing skill. Resolved AS THE CALLER SEES IT (§8 Target
   // visibility gate, invariant #3): an existing skill they can't see is treated exactly like an
   // absent one, so the request then meets the ordinary new-skill authorization (directPublish's
   // 403 for a non-member) and no status code distinguishes "hidden" from "nonexistent".
-  const existing = ns && b.metadata?.skillSlug ? await findVisibleTargetSkill(pool, access, ns.id, b.metadata.skillSlug) : null;
+  const existing = ns && sentSlug ? await findVisibleTargetSkill(pool, access, ns.id, sentSlug) : null;
+  // §78.4: a publish that would CREATE a skill needs a slug of the slug shape. The answer depends
+  // only on the request and on skills the caller can see (invariant #3). An existing skill's slug
+  // is never checked, so a new version of any skill can still be published.
+  if (!existing) {
+    const slug = checkNewSkillSlug(b.metadata?.skillSlug);
+    if (!slug.ok) return refusalResponse(slug.refusal);
+  }
   // Slug match (§8): a NEW skill whose slug a visible active skill already uses — in any namespace —
   // must be a new version of it instead. Always hard (independent of the duplicate setting).
   // Only for a caller who may publish here at all — anyone else gets directPublish's 403, so this
