@@ -15,10 +15,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
-    version: "3.0.2",
+    version: "3.0.3",
     date: "2026-12-01",
     summary:
       "An uploaded bundle is now refused if the archive holds a symbolic link, a hard link, a special file or a file name containing \"..\". skilly could not check these, but they came back out when someone downloaded and unpacked the bundle. If an older bundle holds one, its download is refused with a note; installing the skill still works. This closes a reported security issue.",
+  },
+  {
+    version: "3.0.2",
+    date: "2026-12-01",
+    summary:
+      "SKILL.md frontmatter is now read the way YAML reads it: multi-line descriptions (| and > blocks or wrapped lines) arrive whole, keys nested under metadata no longer stand in for name, description or version, and a byte-order mark no longer hides the fields in a repository import. A ' #' in an unquoted value now starts a comment, so quote such values. Published versions are unaffected.",
   },
   {
     version: "3.0.1",

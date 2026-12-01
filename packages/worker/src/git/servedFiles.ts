@@ -2,6 +2,7 @@
 // publish sweep, the self-heal re-synthesis, the marketplace sync and the signing sweeps, so a tag
 // re-synthesized from the artifact is byte-identical to the one first published, and a signed
 // statement (SKILLY_SPEC.md §73) describes exactly what a clone receives.
+import { validateBundle, type ValidationResult } from "@skilly/shared";
 import { extractBundle } from "./bundle.js";
 import type { SkillFile } from "./synth.js";
 
@@ -40,4 +41,14 @@ export function ensureSkillName(files: SkillFile[], skillSlug: string): SkillFil
 /** The served file set of a stored artifact: extracted, with `name: <slug>` ensured in SKILL.md. */
 export async function servedFilesFromArtifact(bytes: Buffer, skillSlug: string, cap: number): Promise<SkillFile[]> {
   return ensureSkillName(await extractBundle(bytes, cap), skillSlug);
+}
+
+/**
+ * The blocking re-validation the publish and reprovision/self-heal sweeps run on a stored
+ * version's served files. Its frontmatter check also accepts what the earlier reader accepted, so
+ * a version admitted under it is still published and still self-heals (SKILLY_SPEC.md §6 *A reader
+ * change never re-judges a stored version*). Ingest calls `validateBundle` without that allowance.
+ */
+export function revalidateServedFiles(files: SkillFile[], skillSlug: string, cap: number): ValidationResult {
+  return validateBundle(files, { skillSlug, maxBytes: cap, acceptEarlierReader: true });
 }
