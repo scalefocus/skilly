@@ -4,9 +4,18 @@
 import { mkdtemp, rm, readFile, readdir, stat, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { extract } from "tar";
+import { extract, Parser } from "tar";
 import AdmZip from "adm-zip";
-import { detectArchive, stripCommonPrefix, isJunkEntry } from "@skilly/shared";
+import {
+  detectArchive,
+  stripCommonPrefix,
+  isJunkEntry,
+  zipEntryKind,
+  tarEntryKind,
+  findArchiveEntryProblems,
+  type ArchiveEntryInfo,
+  type ArchiveEntryProblem,
+} from "@skilly/shared";
 import type { SkillFile } from "./synth.js";
 
 // Decompression-bomb guards on the publish/reprovision/refresh path (runs on the singleton
@@ -94,4 +103,44 @@ export async function extractBundle(archive: Buffer, maxTotalBytes: number = DEF
   else if (kind === "zip") files = extractZip(archive, maxTotalBytes);
   else throw new Error("unsupported archive (expected .tar.gz, .zip, or .skill)");
   return stripCommonPrefix(files) as SkillFile[];
+}
+
+// ── Archive entry check (SKILLY_SPEC.md §6 *Archive entry check*) ─────────────────────────────
+// The worker twin of web/src/lib/bundle.ts: lists EVERY entry the archive holds — including the
+// junk and non-regular entries extraction skips — with the libraries extraction uses. Only the
+// MCP inline upload (an ingest) calls it; reads of stored artifacts keep extracting as before.
+
+function listZipEntries(buf: Buffer): ArchiveEntryInfo[] {
+  return new AdmZip(buf).getEntries().map((e) => ({ path: e.entryName, kind: zipEntryKind(e.header.attr) }));
+}
+
+/** Every tar member the parser reports, plus every header it rejected and skipped (`invalid`). */
+export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
+  return new Promise((resolve, reject) => {
+    const out: ArchiveEntryInfo[] = [];
+    const parser = new Parser({
+      onReadEntry: (entry) => {
+        out.push({ path: entry.path, kind: tarEntryKind(entry.type) });
+        entry.resume(); // discard the member's data
+      },
+    });
+    parser.on("warn", (code: string, _message: unknown, data?: { header?: { path?: unknown } }) => {
+      if (code === "TAR_ENTRY_INVALID") out.push({ path: String(data?.header?.path ?? ""), kind: "invalid" });
+    });
+    parser.on("error", reject);
+    parser.on("close", () => resolve(out));
+    parser.end(buf);
+  });
+}
+
+export async function listArchiveEntries(archive: Buffer): Promise<ArchiveEntryInfo[]> {
+  const kind = detectArchive(archive);
+  if (kind === "gzip") return listTarEntries(archive);
+  if (kind === "zip") return listZipEntries(archive);
+  throw new Error("unsupported archive (expected .tar.gz, .zip, or .skill)");
+}
+
+/** The entries of an archive that the §6 entry check refuses (empty = the archive passes). */
+export async function archiveEntryProblems(archive: Buffer): Promise<ArchiveEntryProblem[]> {
+  return findArchiveEntryProblems(await listArchiveEntries(archive));
 }

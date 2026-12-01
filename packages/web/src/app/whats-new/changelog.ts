@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "3.0.2",
+    date: "2026-12-01",
+    summary:
+      "An uploaded bundle is now refused if the archive holds a symbolic link, a hard link, a special file or a file name containing \"..\". skilly could not check these, but they came back out when someone downloaded and unpacked the bundle. If an older bundle holds one, its download is refused with a note; installing the skill still works. This closes a reported security issue.",
+  },
+  {
     version: "3.0.1",
     date: "2026-12-01",
     summary:
