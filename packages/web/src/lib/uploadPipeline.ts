@@ -7,7 +7,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { pool } from "./db";
 import { proposalQuality } from "./quality";
 import { s3ArtifactStore, type ArtifactStore } from "./objectStore";
-import { extractBundle } from "./bundle";
+import { extractBundle, listArchiveEntries } from "./bundle";
 import { findDuplicateSkill } from "./duplicate";
 import { getDuplicateEnforcement } from "./settings";
 import { fmtSize } from "./uploadError";
@@ -41,14 +41,18 @@ export async function processBundleUpload(
   // is reused at publish/mirror/download so an accepted bundle is never rejected later. §6.
   const contentCap = bundleContentCap(maxBytes);
   let files;
+  let archive;
   try {
     files = await extractBundle(bundleBytes, filename, contentCap);
+    archive = await listArchiveEntries(bundleBytes, filename);
   } catch (e) {
     return Response.json({ error: `could not read bundle: ${(e as Error).message}` }, { status: 422 });
   }
 
-  // BLOCKING validation.
-  const validation = validateBundle(files, { skillSlug, maxBytes: contentCap });
+  // BLOCKING validation — of the extracted files AND of the archive as it will be stored (§6 *Clean
+  // archives only*): the stored bytes are what Download serves, so a link, special file or traversal
+  // name the extractor skipped is still refused here.
+  const validation = validateBundle(files, { skillSlug, maxBytes: contentCap, archiveEntries: archive.entries });
   if (!validation.ok) {
     return Response.json({ error: "invalid bundle", details: validation.errors }, { status: 422 });
   }

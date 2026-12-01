@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "3.0.2",
+    date: "2026-12-01",
+    summary:
+      "A skill bundle that contains a symbolic link, hard link, device file or a path that leaves its folder (like ../ or /etc) is now refused at upload, with a message naming each entry. Remove those entries and upload again. Older bundles that hold such entries download as a cleaned copy with regular files only. This closes a reported security issue.",
+  },
+  {
     version: "3.0.1",
     date: "2026-12-01",
     summary:

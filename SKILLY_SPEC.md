@@ -810,7 +810,7 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   zipped as `pdf-tools/SKILL.md` normalizes to `SKILL.md` at root).
 - Top-level `SKILL.md` with YAML frontmatter: `name` (required, **must match skill slug**), `description` (required), plus `category`, `tool/harness`, `usage_examples`, `version`. Optional `scripts/`, `references/`, `assets/`.
 - **Optional icon (§33).** The frontmatter may carry **`icon`**: either a **relative path inside the bundle** (e.g. `assets/logo.png` — no URLs, nothing is fetched) or a **single emoji**. Absent that, a root-level **`icon.png`** (also `.jpg` / `.jpeg` / `.webp`) is auto-detected. Accepted image formats are **PNG, JPEG, WebP by magic bytes** — SVG (script-capable) and GIF are refused; source ≤ **512 KB**, shorter side ≥ 64 px, longer side ≤ 4096 px. A bundle-borne icon is **normalized** at ingest (centre-cropped to square, resized to **256×256**, re-encoded as PNG with metadata stripped) and stored content-addressed in `skill_icons`. An `icon` that is unresolvable, oversize or in an unsupported format is a **soft warning**, never a rejection — the icon is optional and resolution simply falls through to the next rung (§33). The same detection runs on **Pointer mirrors** in the worker at mirror time.
-- **Hard validation (blocking):** frontmatter schema + required fields + name==slug + **safe entry paths** (next bullet).
+- **Hard validation (blocking):** frontmatter schema + required fields + name==slug + **safe entry paths** + a **clean archive** (next two bullets).
 - **Safe entry paths (blocking).** Every file path in the extracted bundle must be a plain,
   bundle-relative path: non-empty; **no control bytes (`0x00`–`0x1f`, `0x7f`)** — so no newline,
   tab or NUL; **no backslash**; **no leading `/`**; and no empty, `.` or `..` segment (a `..`
@@ -818,10 +818,62 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   (`isSafeRelativePath`, `@skilly/shared`) *is* the rule: `validateBundle` applies it as a hard
   validation error (`unsafe path: <path>`) on every ingest path — hosted upload, publish
   re-validation, pointer mirror, the MCP inline upload — and the MCP resource path reader
-  (`isSafeBundlePath`, §29) is the same predicate plus its 512-character cap. The archive
-  extractors still drop symlinks/links/devices and junk entries first; the path rule is what makes
-  the *names* of the remaining entries safe for the git tree writer (§6 *Serving architecture*,
-  §22).
+  (`isSafeBundlePath`, §29) is the same predicate plus its 512-character cap. The path rule is
+  what makes the *names* in the extracted file list safe for the git tree writer (§6 *Serving
+  architecture*, §22); the next bullet covers the entries an extractor would drop or rewrite
+  before this rule ever saw them.
+- **Clean archives only (blocking).** Validation judges the archive **as it is stored**, not only
+  the file list an extractor produces from it — because the stored bytes are what *Download*
+  hands back (below). An archive is **clean** when every entry in it — junk entries included —
+  passes both checks:
+  1. **Regular entries only.** The entry is a plain file or a directory. A symbolic link, hard
+     link, character or block device, FIFO, socket or any other special type is **non-regular**.
+     *Tar:* by the header type — regular file (`0`, or the legacy NUL type) and directory (`5`)
+     are regular; pax / GNU records that only carry a long name or attributes for the next entry
+     are not entries; every other type is non-regular. *Zip:* by the Unix mode in the high 16
+     bits of the entry's external file attributes — when the file-type bits (`mode & 0o170000`)
+     are set and are neither regular file (`0o100000`) nor directory (`0o040000`), the entry is
+     non-regular, **whatever "made by" host the entry declares** (a hostile archive can label
+     itself anything, and extractors differ in which hosts they honour). An entry with no type
+     bits (archives made on Windows) is regular.
+  2. **No traversal names.** The entry's name **as the archive declares it** — a zip entry's
+     central-directory name **and** its local file header name (streaming extractors read the
+     local one), a tar entry's name with any pax / GNU long name applied — read with `\` as `/`,
+     the way extractors on Windows read it, is not absolute (no leading `/`, no Windows drive such
+     as `C:`) and contains no `..`. Spellings an extractor merely normalises — a leading `./`, a
+     `.` segment, a directory's trailing `/` — are not traversal; the extracted names still go
+     through *Safe entry paths* above.
+
+  One shared classifier (`@skilly/shared`) *is* the rule; the web and the worker extractor both
+  use it.
+  - **Every upload door refuses an archive that is not clean** — `POST /api/uploads`, the
+    chunked finaliser and the MCP inline upload (§29). The offending entries are **blocking
+    validation errors**, reported in the same `422 invalid bundle` / `details` response as (and
+    together with) every other validation error, one line per entry, the name JSON-quoted:
+    `symbolic link not allowed: "<name>"`, `hard link not allowed: "<name>"`,
+    `special file not allowed: "<name>"` (device, FIFO, socket, anything else non-regular) and
+    `unsafe path: "<name>"` (absolute, or containing `..`). An entry with both problems is
+    reported once, by its type. Reading the headers is bounded too: an archive of more than
+    20,000 entries (far above the 2,000 / 5,000 files any ingest path accepts) is refused as a
+    size/entry-limit breach (`422 could not read bundle`). Nothing is stored. An entry is never
+    silently dropped or renamed to make an upload pass: before this rule a link or a `..` entry
+    was skipped by the extractor and an absolute tar name had its `/` stripped, so validation and
+    scanning approved a file list that was not the archive kept for download.
+  - **Junk entries stay allowed.** `__MACOSX/…` and `.DS_Store` are regular files with safe
+    names; they are still left out of the file list and still present in the stored archive.
+  - **Read paths are unchanged.** Every later read of a stored artifact — publish, reprovision
+    and self-heal, signing, pointer refresh, search indexing, the readme, the file browser,
+    quality, AI and MCP content — keeps its defensive filters instead of failing: a non-regular
+    tar entry and any `..` name are skipped, an absolute tar name is read relative, and a zip
+    link entry is read, as it always has been, as a small regular file whose content is the
+    link's target path. A version published before this rule therefore keeps exactly the git
+    tree, content digest and signed hashes it has, and a proposal uploaded before this rule
+    still publishes when it is accepted. skilly itself never creates a link — not on disk
+    during extraction, and not in a git tree (*Tree synthesis is injection-proof*, above).
+  - **Not an upload, so not re-checked.** A *Keep current files* re-version (§8) and a promotion
+    carry an existing artifact forward byte-for-byte; *Sanitised re-pack* (below) is what covers
+    an older artifact that is not clean. Archives skilly packs itself (pointer mirrors) are
+    clean by construction — the mirror packs only the regular files it validated.
 - **Limits:** **~200 MB bundle cap by default, configurable platform-wide** (admin setting `max_bundle_bytes`: 100 KB / 1 MB / 10 MB / 50 MB / 100 MB / 200 MB / 1 GB; §13). The configured cap is the **single source of truth honored at every stage** — upload, publish re-validation, pointer mirror, pre-scan/refresh, and the download/readme/file-browser extract — via a shared `bundleContentCap(maxBytes)` (the cap with a ≥20 MB decompression-headroom floor). So a bundle accepted at upload can never be rejected by a stricter default later (the web tier reads the setting directly; the worker reads it from `platform_settings`). **Large-upload caveats:** the web tier buffers the whole upload in memory, and **ClamAV's `clamd` refuses streams over its `StreamMaxLength`** — so for the larger tiers (200 MB / 1 GB) raise `clamd`'s `StreamMaxLength` (and web/worker memory) accordingly, or AV will error on oversized bundles (deployment manual). **Block executables/binaries** via a **denylist** of known binary extensions (`exe, dll, so, dylib, bin, o, a, class, jar, msi, apk, dmg, deb, rpm`) — any other extension passes (block-by-exclusion, not a strict text allowlist).
 - **Oversize rejection UX (HTTP 413).** The upload route rejects an over-cap body with **413** and
   an error message quoting the configured cap ("the bundle is bigger than the allowed size of
@@ -848,11 +900,36 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   of re-packing by harness. For versions ingested before this column existed (and for Pointer
   mirrors, which have no upload), the extension is inferred: magic-byte sniff (zip → `.zip`/`.skill`,
   gzip → `.tar.gz`) with a final fall back to the skill's harness (`claude-code` → `.skill`, else `.zip`).
+- **Sanitised re-pack — a stored archive that is not clean is never served as it is.** Before
+  the download route serves stored bytes it classifies the archive with the *Clean archives
+  only* classifier (entry headers only — no file content is materialised). A clean archive is served **verbatim**, as above. An archive that is
+  not clean — one accepted before that rule existed — is instead **re-packed on the fly in its
+  own format**: extracted through the normal read path (same size/entry caps) and rebuilt from
+  the resulting file list, which is the same list validation, scanning, the file browser and the
+  git tree use (wrapper directory stripped, junk dropped). A zip-backed artifact is rebuilt as a
+  zip under the filename and extension the verbatim download would have had; a gzip-backed one
+  as a `.tar.gz`. The result holds **regular files only, under safe relative names**. Unix
+  permission bits are not carried over (as with the pointer `.skill` re-pack below); an
+  installed skill takes its executable bits from the git tree, not from a download.
+  - The stored object is **never rewritten**: the version stays immutable (invariant #2), the
+    publish-time hash check (§49) keeps passing, and the signed statement's `artifactSha256`
+    (§73) keeps describing the stored bytes. A sanitised re-pack therefore does **not** match
+    `artifactSha256`; *Verify files* already tells the user to extract a re-packed bundle and
+    verify the folder (§73).
+  - The rule applies to **every** branch that would serve stored bytes, the `format=` choices
+    below included (`format=tar.gz` of a gzip artifact, `format=skill` of a zip-backed one).
+  - **Fail closed.** Stored bytes that cannot be read as the archive they sniff as are not
+    served: the route answers as for a version with no artifact (`404`) and logs an error.
+  - **Log only.** Each sanitised re-pack writes one structured `warn` line — skill, version and
+    the count of offending entries per kind, never an entry's content — so an operator can find
+    the affected versions. There is no audit entry, no notification and no UI change.
+    Classification is a pure function of the immutable stored bytes, so the web tier may cache
+    it per artifact key.
 - **Pointer download format choice.** A Pointer mirror is stored as a gzip tarball, but consumers
   often want the zip-based `.skill` bundle format. The download route accepts an optional
   **`format=skill|tar.gz`** query param: `tar.gz` (and no param) streams the stored bytes verbatim;
   **`skill` re-packs on the fly** — the tarball is extracted with the same decompression-bomb guards
-  as upload ingest (size/entry caps, symlinks refused, wrapper dir + junk entries stripped) and
+  as upload ingest (size/entry caps, non-regular entries skipped, wrapper dir + junk entries stripped) and
   zipped into `<slug>-<semver>.skill`. `format=skill` on an already-zip-backed artifact just serves
   the bytes verbatim under the `.skill` name (a `.skill` IS a zip); `format=tar.gz` on a zip-backed
   artifact is rejected (400 — no zip→tar conversion). On the detail page the primary Download control
@@ -1243,7 +1320,7 @@ owner's accept and publication, **Awaiting destination** (§70.3).
   - `changes_requested` is deliberately the **proposer's** signal, not the reviewer's (it's waiting on the proposer), so it counts only in the proposer half.
   - **Proposals page default filters:** the **To review** tab opens with the three open states selected (Proposed + Under review + Changes requested) — everything still in flight; **My submissions** opens with **no filter selected** (all your submissions, every state).
 - **Requested skills mirrors the Catalog's "new to you" mechanic exactly (§26):** each user has a `requests_seen_at` marker; the **Requested skills** nav item shows the same superscript **1–9 / 9+** count of **open** requests posted since they last opened the page, and the same predicate flags individual request cards/rows with the **"new" edge badge**. Keyed strictly on `created_at` — editing an already-seen request never re-flags it (matching the Catalog's "a new version isn't a new skill" rule, not the Review queue's `updated_at` re-arm rule). **No visibility filter** (requests have no namespace) and **no distinction by who posted a request** — a requester sees their own just-posted request flagged "new" too, same as anyone else. The marker advances **on leaving** `/requests` (including its detail pages, which share the surface — opening one request and navigating away marks every currently-open request seen, the same blast radius the Review queue already has for `/proposals/:id`), not on entry.
-- **Download** (`GET /api/skills/:ns/:slug/download?semver=&format=`): the detail page can download a skill version as a file — a **primary button** for the latest stable version and a **per-row** button on each active version. A **governed, visibility-checked** path (same posture as the SKILL.md `readme` route; rate-limited) — NOT a consumer install (the git gateway is that, per invariant #4). The stored artifact is served **verbatim with its original extension** (`.skill`/`.zip`/`.tar.gz`; §6), named `<slug>-<semver>.<ext>`. The optional **`format=skill|tar.gz`** param (§6 *Pointer download format choice*) lets Pointer downloads re-pack the mirrored tarball as a `.skill` zip; the detail page renders the Pointer primary Download as a **split-button dropdown** (`.skill` default, `.tar.gz` alternative). Only **active (non-yanked)** versions are downloadable; **archived** skills only by owners. Each version row also carries its **signature badge**, **Verify files** and **Download signed statement** (§73.8); the verbatim download is what the statement's `artifactSha256` covers.
+- **Download** (`GET /api/skills/:ns/:slug/download?semver=&format=`): the detail page can download a skill version as a file — a **primary button** for the latest stable version and a **per-row** button on each active version. A **governed, visibility-checked** path (same posture as the SKILL.md `readme` route; rate-limited) — NOT a consumer install (the git gateway is that, per invariant #4). The stored artifact is served **verbatim with its original extension** (`.skill`/`.zip`/`.tar.gz`; §6), named `<slug>-<semver>.<ext>`. A stored archive that is **not clean** — it holds a link, a special file or a traversal name, accepted before §6 *Clean archives only* existed — is served as a **sanitised re-pack** in the same format instead (§6 *Sanitised re-pack*). The optional **`format=skill|tar.gz`** param (§6 *Pointer download format choice*) lets Pointer downloads re-pack the mirrored tarball as a `.skill` zip; the detail page renders the Pointer primary Download as a **split-button dropdown** (`.skill` default, `.tar.gz` alternative). Only **active (non-yanked)** versions are downloadable; **archived** skills only by owners. Each version row also carries its **signature badge**, **Verify files** and **Download signed statement** (§73.8); the verbatim download is what the statement's `artifactSha256` covers.
 - **Discovery over MCP (§29):** the `search_skills` tool runs the **same §34 engine, facets, sorts and
   visibility filter** as this section — an agent sees exactly what its user would see in the catalog,
   no more — and adds per-hit `matchedIn` plus a plain-text `snippet`, so an agent can judge relevance
@@ -1860,7 +1937,7 @@ REST under `/api`, **session-authenticated** (Auth.js/Entra — there is **no PA
 - `GET /api/skills/featured` — the **Featured skills** home-page feed (§7): visibility-filtered, **live-published only**, most-recent-featured first, **not** sliced to the cap; an empty result ⇒ the section is omitted.
 - `GET /api/skills/department-popular` — the **Popular in your department** home-page row (§66.7): `{ department, windowDays, skills }`, each card with its `colleagues` count; visibility-filtered, the viewer's own adoptions left out, capped at 6; `department: null` and no skills when the viewer has no department or the switch is off.
 - `GET /api/skills/:ns/:slug` — detail + versions + rating aggregate & caller's own rating (§18) + maintainer/watch flags + `latestInstallable`/`publishing` (§6) + `featured`/`canFeature` (§7) + `deprecation` / `replaces[]` / `canDeprecate` (§45.8).
-- `GET /api/skills/:ns/:slug/readme` — rendered `SKILL.md`. `GET .../download?semver=` — governed, visibility-checked download: streams the **original uploaded bundle verbatim** with its original extension (§6/§10). It is **not** a git-clone install, but a user's **first** download of a skill **does** count toward `install_count` (and the monthly `install_counters`) — deduped per `(skill, user)` via `skill_downloads`, recorded once **and only for a same-site request** (a `Sec-Fetch-Site: cross-site` navigation is served but never counted — a GET must not be a cross-site state trigger, §49.9), and **never listed as an installation** on the Installed Skills page (§23).
+- `GET /api/skills/:ns/:slug/readme` — rendered `SKILL.md`. `GET .../download?semver=` — governed, visibility-checked download: streams the **original uploaded bundle verbatim** with its original extension (§6/§10) — or, for a stored archive that is not clean, a sanitised re-pack in the same format (§6 *Sanitised re-pack*). It is **not** a git-clone install, but a user's **first** download of a skill **does** count toward `install_count` (and the monthly `install_counters`) — deduped per `(skill, user)` via `skill_downloads`, recorded once **and only for a same-site request** (a `Sec-Fetch-Site: cross-site` navigation is served but never counted — a GET must not be a cross-site state trigger, §49.9), and **never listed as an installation** on the Installed Skills page (§23).
 - `POST /api/skills/:ns/:slug/install` — mint a **reusable** skill-scoped install command (interactive); body `{ semver?, expiresAt?, system? }` — `system: true` mints a **system installation** (§23), **platform-admin only, re-verified server-side**; **409** for a not-yet-`git_published` version (§6/§23). *(Endpoint is `install`, not `install-url`; tokens are reusable, not one-time.)*
 - `GET /api/skills/:ns/:slug/try?semver=` → `{ semver, model, usage, contentCheck, files, limits, daily }` and `POST /api/skills/:ns/:slug/try` `{ semver, messages }` → `{ reply, model, limits, daily }` — **Try a skill before installing** (§61.6): any user who can see the skill, while the Try switch is on and AI is operational; `limits` are the per-conversation limits in force and `daily` the caller's allowance (`cap`, `remaining`, `retryAt`), both admin-adjustable (§40.18); 404 invisible / `version_not_found`, 409 `try_unavailable`, 422 `invalid_transcript` / `conversation_full` / `try_source_failed`, 429 `try_rate_limited`, 502 `try_failed`. `GET /api/skills/:ns/:slug` gains `tryAvailable`.
 - `PUT|DELETE /api/skills/:ns/:slug/rating` (§18). `POST /api/skills/:ns/:slug/versions/:semver/quality/reassess` + `GET /api/admin/jobs/quality` (§41.11); `GET /api/skills` accepts `sort=quality` and `?minQuality=`; skill payloads carry `quality` (§41.11). `GET|PUT|DELETE /api/skills/:ns/:slug/maintainers` + `GET .../maintainers/candidates?q=` (§19). `POST /api/skills/:ns/:slug/watch` (watch/follow).
@@ -2750,6 +2827,13 @@ responsibilities. Hardening that pins or clarifies invariants here:
   ingest (no control bytes, backslash, leading `/`, empty/`.`/`..` segments) and again by the
   worker's tree writer, and `git mktree` runs in `-z` mode — a file name can no longer inject tree
   records (symlinks/gitlinks) into a served repo (October 2026 OWASP review, V2).
+- **Bundle archives are clean, and what is validated is what is served** (§6 *Clean archives
+  only* / *Sanitised re-pack*): the upload doors refuse any archive that holds a symbolic link,
+  hard link, special file, absolute name or `..` name, instead of letting the extractor drop or
+  rewrite the entry and storing the archive anyway; and *Download* re-packs any older stored
+  archive that is not clean. A downloaded bundle can therefore no longer hand a consumer's
+  extractor a link or a traversal path that skilly's validation and scanners never saw (security
+  review finding *Skill bundles carry unscanned symbolic links*, December 2026).
 - **October 2026 OWASP review, round 2 (§49):** the scan gate **fails closed** and hosted uploads are AV-scanned; pointer versions are pinned to a **commit**, re-verified at mirror time, and a `critical` verdict **quarantines** instead of activating; every skill-addressed route and the git gateway answer **404 before any status/capability/token-scope response** for a skill the caller cannot see; `/oauth/authorize` **never redirects on a malformed request** and script-capable redirect schemes are refused; the audit trim runs in a **`SECURITY DEFINER`** function with the app role's UPDATE/DELETE revoked again; SCIM provisioning and gateway refusals are **audited/recorded**; the AI base URL is SSRF-checked; artifact bytes are **hash-verified before every synthesis**; deploy pins images and scopes the object-store account.
 - **Rate limiting (worker HTTP surfaces)**: the worker's HTTP surfaces are fronted by
   **`express-rate-limit`** middleware, **one limiter per surface** so that one surface's traffic
@@ -5296,7 +5380,8 @@ don't already provide. *(Deferred, not rejected.)*
 - **Over the cap fails loudly**, naming the browser upload path (§6 single-shot or chunked). There is
   **no chunked MCP upload** in v1: a stateful begin/part/complete protocol driven by a model is a
   reliable source of orphaned sessions for a case the browser already handles.
-- **The ingest path is byte-identical to `POST /api/uploads`** — same `validate` (blocking), same
+- **The ingest path is byte-identical to `POST /api/uploads`** — same `validate` (blocking, the
+  *Clean archives only* rule of §6 included), same
   **ClamAV scan**, same `scan_reports`, same object-store write, same `max_bundle_bytes` check. There
   is **no scan carve-out for MCP**, and there never will be.
 
@@ -17887,7 +17972,8 @@ The **statement** (the decoded payload):
   external_origin_url, "ref": external_ref, "subdir": external_subdir | null, "commit":
   external_commit | null }`.
 - **`artifactSha256`**: the version's `artifact_sha256`, which is the bundle the detail page's
-  *Download* serves verbatim (§10). `null` for a variant, or when no hash is recorded.
+  *Download* serves verbatim (§10). `null` for a variant, or when no hash is recorded. It never
+  matches a re-packed download (the pointer `.skill` re-pack, or §6 *Sanitised re-pack*).
 - **`tagCommit`**: the git commit id of tag `v<semver>`. `null` when the tag is not live (a yanked
   version signed by the backfill).
 - **`skillsLock.computedHash`**: the installer's lock-v2 hash (§73.4) over the files with
@@ -18043,7 +18129,8 @@ browser, the REST API and MCP all use it.
   signature result and says *"Signature checked by skilly"*.
 - The user can drop a **bundle file** instead (`.zip`, `.tar.gz`/`.tgz`, `.skill`). The page hashes
   it and compares the hash with `artifactSha256`. This checks the detail page's verbatim *Download*.
-  A re-packed archive does not match (including the pointer `.skill` re-pack, §10), so the result
+  A re-packed archive does not match (including the pointer `.skill` re-pack, §10, and the
+  sanitised re-pack of a stored archive that is not clean, §6), so the result
   tells the user to extract it and verify the folder.
 - The dialog says where installed skills usually live (`.agents/skills/<name>`,
   `.claude/skills/<name>`, `~/.claude/skills/<name>`), and that a symlinked agent folder can be

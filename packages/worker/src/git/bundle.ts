@@ -4,9 +4,18 @@
 import { mkdtemp, rm, readFile, readdir, stat, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { extract } from "tar";
+import { extract, Parser, type ReadEntry } from "tar";
 import AdmZip from "adm-zip";
-import { detectArchive, stripCommonPrefix, isJunkEntry } from "@skilly/shared";
+import {
+  detectArchive,
+  stripCommonPrefix,
+  isJunkEntry,
+  tarEntryKind,
+  zipEntryKind,
+  MAX_ARCHIVE_ENTRIES_LISTED,
+  type ArchiveEntryHeader,
+  type ArchiveEntryKind,
+} from "@skilly/shared";
 import type { SkillFile } from "./synth.js";
 
 // Decompression-bomb guards on the publish/reprovision/refresh path (runs on the singleton
@@ -94,4 +103,55 @@ export async function extractBundle(archive: Buffer, maxTotalBytes: number = DEF
   else if (kind === "zip") files = extractZip(archive, maxTotalBytes);
   else throw new Error("unsupported archive (expected .tar.gz, .zip, or .skill)");
   return stripCommonPrefix(files) as SkillFile[];
+}
+
+// ── Entry headers (§6 *Clean archives only*) ─────────────────────────────────────────────────────
+// The worker's copy of the web tier's header lister (packages/web/src/lib/bundle.ts), for the MCP
+// inline upload door. Every decision about the headers is the shared classifier's.
+
+const LIMIT_ERROR = "artifact exceeds size/entry limits";
+
+/** List every entry of a bundle archive by its headers. No file content is materialised. */
+export async function listArchiveEntries(archive: Buffer): Promise<ArchiveEntryHeader[]> {
+  const kind = detectArchive(archive);
+  if (kind === "gzip") return listTarGz(archive);
+  if (kind === "zip") return listZip(archive);
+  throw new Error("unsupported archive (expected .tar.gz, .zip, or .skill)");
+}
+
+function listZip(buf: Buffer): ArchiveEntryHeader[] {
+  // getEntries() reads the central directory only; nothing is decompressed.
+  const all = new AdmZip(buf).getEntries();
+  if (all.length > MAX_ARCHIVE_ENTRIES_LISTED) throw new Error(LIMIT_ERROR);
+  return all.map((e) => {
+    const names = [e.entryName];
+    const local = zipLocalName(buf, e.header.offset);
+    if (local !== null && local !== e.entryName) names.push(local);
+    return { names, kind: zipEntryKind(e.header.attr, e.isDirectory) };
+  });
+}
+
+/** The entry's name as its LOCAL file header spells it (what streaming extractors read). */
+function zipLocalName(buf: Buffer, offset: number): string | null {
+  if (offset < 0 || offset + 30 > buf.length || buf.readUInt32LE(offset) !== 0x04034b50) return null;
+  const end = offset + 30 + buf.readUInt16LE(offset + 26);
+  return end > buf.length ? null : buf.toString("utf8", offset + 30, end);
+}
+
+function listTarGz(buf: Buffer): Promise<ArchiveEntryHeader[]> {
+  return new Promise((resolve, reject) => {
+    const entries: ArchiveEntryHeader[] = [];
+    let overLimit = false;
+    const record = (entry: ReadEntry, kind: ArchiveEntryKind) => {
+      if (entries.length >= MAX_ARCHIVE_ENTRIES_LISTED) { overLimit = true; return; }
+      entries.push({ names: [entry.path], kind });
+    };
+    const parser = new Parser();
+    parser.on("entry", (entry: ReadEntry) => { record(entry, tarEntryKind(entry.type)); entry.resume(); });
+    // A type node-tar will not unpack, or an oversized pax/long-name record: never a clean entry.
+    parser.on("ignoredEntry", (entry: ReadEntry) => record(entry, "special"));
+    parser.on("error", reject);
+    parser.on("end", () => (overLimit ? reject(new Error(LIMIT_ERROR)) : resolve(entries)));
+    parser.end(buf);
+  });
 }

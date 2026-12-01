@@ -3,28 +3,16 @@
 // bundle VERBATIM (no re-pack) so a `.skill` downloads as `.skill`, a `.zip` as `.zip`, a `.tar.gz`
 // as `.tar.gz`. The extension comes from the version's recorded original filename
 // (`artifact_filename`); for pre-0040 versions and Pointer mirrors (no upload) we sniff the bytes
-// (zip → .zip/.skill, gzip → .tar.gz) and finally fall back to the skill's harness. Visibility MUST
-// be checked by the caller before invoking this.
-import AdmZip from "adm-zip";
-import { resolveLatest, detectArchive, downloadExtFromFilename, fallbackDownloadExt, downloadContentType } from "@skilly/shared";
+// (zip → .zip/.skill, gzip → .tar.gz) and finally fall back to the skill's harness. A stored
+// archive that is not clean is re-packed instead (§6 *Sanitised re-pack*, downloadArtifact.ts).
+// Visibility MUST be checked by the caller before invoking this.
+import { resolveLatest, detectArchive, downloadExtFromFilename, fallbackDownloadExt, bundleContentCap } from "@skilly/shared";
 import { pool } from "./db";
 import { s3ArtifactStore } from "./objectStore";
-import { extractBundle } from "./bundle";
+import { getMaxBundleBytes } from "./settings";
+import { serveStoredArtifact, type DownloadFormat, type SkillDownload } from "./downloadArtifact";
 
-export interface SkillDownload {
-  /** `<slug>-<semver>` — the route hands it, with `ext`, to the shared header helper (§78.6). */
-  stem: string;
-  /** The resolved extension (`skill`, `zip`, `tar.gz`, …) — always chosen here, never stored text. */
-  ext: string;
-  contentType: string;
-  bytes: Buffer;
-}
-
-/** Requested download format mismatches the stored artifact (e.g. `tar.gz` of a zip bundle) —
- *  the route maps this to a 400, distinct from the 404 "no artifact" case. */
-export class DownloadFormatError extends Error {}
-
-export type DownloadFormat = "skill" | "tar.gz";
+export { DownloadFormatError, type DownloadFormat, type SkillDownload } from "./downloadArtifact";
 
 /**
  * Build the download for a skill's version (or its latest stable). Returns null when there's
@@ -57,8 +45,7 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
   }
 
   // Resolve the extension: recorded original filename first; then magic-byte sniff (zip vs gzip);
-  // then the harness/type fallback. The bytes are served verbatim — no decompression here (they
-  // were size-capped + scanned at ingest), so there's no decompression-bomb surface on our side.
+  // then the harness/type fallback.
   const isPointer = skill.type === "pointer" || !!row.external_ref;
   const sniffed = detectArchive(stored);
   const ext =
@@ -71,36 +58,20 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
         ? "tar.gz"
         : fallbackDownloadExt({ isPointer, toolHarness: skill.tool_harness }));
 
-  const stem = `${skillSlug}-${row.semver}`;
-
-  // Explicit format request (§6 "Pointer download format choice"): `tar.gz` streams the stored
-  // tarball verbatim; `skill` serves zip-backed bytes verbatim under the .skill name (a .skill IS
-  // a zip) or re-packs a gzip tarball into a zip. Re-packing goes through extractBundle, so the
-  // upload-ingest decompression-bomb guards (size/entry caps, symlink refusal, wrapper/junk
-  // stripping) apply to this one decompress-on-our-side path.
-  if (format === "tar.gz") {
-    if (sniffed !== "gzip") throw new DownloadFormatError("this version's bundle is not a tarball — download it as .skill instead");
-    return { stem, ext: "tar.gz", contentType: downloadContentType("tar.gz"), bytes: stored };
-  }
-  if (format === "skill") {
-    if (sniffed !== "gzip") {
-      return { stem, ext: "skill", contentType: downloadContentType("skill"), bytes: stored };
-    }
-    let entries;
-    try {
-      entries = await extractBundle(stored, row.artifact_filename ?? undefined);
-    } catch (e) {
-      throw new DownloadFormatError(`could not re-pack this bundle as .skill (${e instanceof Error ? e.message : String(e)}) — download it as .tar.gz instead`);
-    }
-    const zip = new AdmZip();
-    for (const f of entries) zip.addFile(f.path, Buffer.isBuffer(f.bytes) ? f.bytes : Buffer.from(f.bytes));
-    return { stem, ext: "skill", contentType: downloadContentType("skill"), bytes: zip.toBuffer() };
-  }
-
-  return {
-    stem,
-    ext,
-    contentType: downloadContentType(ext),
-    bytes: stored,
-  };
+  // Every extract on this path honours the configured bundle cap, as at upload (§6 *Limits*), so a
+  // large-but-accepted bundle can always be re-packed.
+  return serveStoredArtifact(
+    {
+      key: row.artifact_object_key,
+      bytes: stored,
+      filename: row.artifact_filename,
+      sniffed,
+      ext,
+      stem: `${skillSlug}-${row.semver}`,
+      skillId,
+      semver: row.semver,
+    },
+    format,
+    bundleContentCap(await getMaxBundleBytes()),
+  );
 }

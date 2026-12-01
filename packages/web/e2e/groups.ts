@@ -111,6 +111,7 @@ export const PARALLEL: readonly string[] = [
   "active-users-chart.spec.ts",
   "admin-collapsible-cards.spec.ts",
   "all-routes-smoke.spec.ts",
+  "bundle-links.spec.ts", // refused uploads only: nothing is stored
   "collections.spec.ts",
   "dropdown-dismiss.spec.ts",
   "follow.spec.ts",

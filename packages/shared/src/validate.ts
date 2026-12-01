@@ -1,6 +1,7 @@
 // Bundle validation — BLOCKING checks run at ingest (hosted upload / pointer mirror).
 // A failed validation rejects the bundle. SKILLY_SPEC.md §6, §9 (validation blocks;
 // security scans are advisory). Pure + dependency-free so it runs anywhere.
+import { archiveEntryErrors, type ArchiveEntryHeader } from "./archive.js";
 
 export interface BundleEntry {
   path: string; // repo-relative, forward slashes
@@ -11,6 +12,13 @@ export interface ValidateOptions {
   skillSlug: string;
   /** max total bundle size; default ~10 MB (§9) */
   maxBytes?: number;
+  /**
+   * The uploaded archive's own entry headers (§6 *Clean archives only*). The upload doors — POST
+   * /api/uploads, the chunked finaliser, the MCP inline upload — pass them, so a link, special file
+   * or traversal name is a blocking error alongside every other one. Read paths (publish, mirror,
+   * reprovision) leave it out: they validate the extracted file list only, as before.
+   */
+  archiveEntries?: readonly ArchiveEntryHeader[];
 }
 
 export interface ValidationResult {
@@ -74,7 +82,8 @@ export function parseFrontmatter(md: string): Record<string, string> {
 }
 
 export function validateBundle(files: BundleEntry[], opts: ValidateOptions): ValidationResult {
-  const errors: string[] = [];
+  // Archive-level problems first: they explain why an entry is missing from the file list below.
+  const errors: string[] = opts.archiveEntries ? archiveEntryErrors(opts.archiveEntries) : [];
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
 
   const skillMd = files.find((f) => f.path === "SKILL.md");
@@ -99,5 +108,7 @@ export function validateBundle(files: BundleEntry[], opts: ValidateOptions): Val
   }
   if (total > maxBytes) errors.push(`bundle exceeds size limit (${total} > ${maxBytes} bytes)`);
 
-  return { ok: errors.length === 0, errors };
+  // A zip entry named `/abs.md` is reported by both the archive check and the path check — once.
+  const unique = [...new Set(errors)];
+  return { ok: unique.length === 0, errors: unique };
 }

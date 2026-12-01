@@ -82,6 +82,41 @@ test("entry names that could inject git tree records are unsafe paths (§6 safe 
   assert.ok(unsafe.some((e) => e.includes("\\n120000")), "the control character is shown escaped, not raw");
 });
 
+test("archiveEntries: a link, special file or traversal name in the archive blocks alongside other errors (§6 clean archives)", () => {
+  // The file list an extractor makes of the archive looks fine — the link was skipped. The archive
+  // headers are what reveal it.
+  const files: BundleEntry[] = [{ path: "SKILL.md", bytes: skillMd("pdf") }, { path: "evil.exe", bytes: enc("MZ") }];
+  const r = validateBundle(files, {
+    skillSlug: "pdf",
+    archiveEntries: [
+      { names: ["SKILL.md"], kind: "file" },
+      { names: ["evil.exe"], kind: "file" },
+      { names: ["scripts/evil-link"], kind: "symlink" },
+      { names: ["../escape.txt"], kind: "file" },
+    ],
+  });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.errors, [
+    'symbolic link not allowed: "scripts/evil-link"',
+    'unsafe path: "../escape.txt"',
+    "disallowed file type: evil.exe",
+  ]);
+});
+
+test("archiveEntries: a clean archive adds nothing; without them validation is unchanged (read paths)", () => {
+  const files: BundleEntry[] = [{ path: "SKILL.md", bytes: skillMd("pdf") }];
+  assert.deepEqual(validateBundle(files, { skillSlug: "pdf", archiveEntries: [{ names: ["./SKILL.md"], kind: "file" }, { names: ["./"], kind: "directory" }] }), { ok: true, errors: [] });
+  assert.deepEqual(validateBundle(files, { skillSlug: "pdf" }), { ok: true, errors: [] });
+});
+
+test("archiveEntries: an absolute zip name reported by both checks appears once", () => {
+  const r = validateBundle(
+    [{ path: "SKILL.md", bytes: skillMd("pdf") }, { path: "/abs.md", bytes: enc("x") }],
+    { skillSlug: "pdf", archiveEntries: [{ names: ["SKILL.md"], kind: "file" }, { names: ["/abs.md"], kind: "file" }] },
+  );
+  assert.deepEqual(r.errors, ['unsafe path: "/abs.md"']);
+});
+
 test("isSafeRelativePath: plain nested names pass; control bytes, backslash, leading slash and dot segments fail", () => {
   for (const ok of ["SKILL.md", "scripts/run.sh", "docs/read me.md", "a.b/c-d_e.txt", "ünïcödé/файл.md"]) {
     assert.equal(isSafeRelativePath(ok), true, ok);

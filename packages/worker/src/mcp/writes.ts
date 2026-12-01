@@ -63,7 +63,7 @@ import {
   type ProposalState,
 } from "@skilly/shared";
 import { s3ArtifactStore } from "../storage/objectStore.js";
-import { extractBundle } from "../git/bundle.js";
+import { extractBundle, listArchiveEntries } from "../git/bundle.js";
 import { getMaxBundleBytesSetting } from "./settings.js";
 import { M } from "../metrics.js";
 import { defaultScanners } from "../scan/pipeline.js";
@@ -787,12 +787,16 @@ async function ingestHostedBundle(
   const contentCap = bundleContentCap(maxBytes);
 
   let files;
+  let archiveEntries;
   try {
     files = await extractBundle(bundleBytes, contentCap);
+    archiveEntries = await listArchiveEntries(bundleBytes);
   } catch (e) {
     return fail(`could not read bundle: ${(e as Error).message}`);
   }
-  const validation = validateBundle(files, { skillSlug, maxBytes: contentCap });
+  // §6 *Clean archives only*: a link, special file or traversal name in the archive is a blocking
+  // error here exactly as on POST /api/uploads.
+  const validation = validateBundle(files, { skillSlug, maxBytes: contentCap, archiveEntries });
   if (!validation.ok) return fail(`invalid bundle: ${validation.errors.join("; ")}`);
 
   // §49.2: the worker's full scanner set, ClamAV included when CLAMAV_HOST is set — the MCP door

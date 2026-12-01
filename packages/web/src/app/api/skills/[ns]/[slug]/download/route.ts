@@ -1,5 +1,6 @@
 // Download a skill version as a file (governed, visibility-checked). Streams the ORIGINAL uploaded
-// bundle verbatim with its original extension (.skill/.zip/.tar.gz; §6/§10). NOT a git-clone
+// bundle verbatim with its original extension (.skill/.zip/.tar.gz; §6/§10) — or, for a stored
+// archive that is not clean, a sanitised re-pack in the same format (§6). NOT a git-clone
 // install, but a user's FIRST download of a skill counts toward install_count (deduped per
 // (skill,user); never listed as an installation). Active non-yanked versions only; archived skills
 // are owner-only (and never counted). SKILLY_SPEC.md §6, §10.
