@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "3.0.4",
+    date: "2026-12-01",
+    summary:
+      "The bundle check at upload is stricter: a file name that starts with / or a drive like C:, a tar entry of an unknown type, and a zip entry stored under two different names are now refused too. An older bundle that holds one is no longer offered as a download; installing the skill still works.",
+  },
+  {
     version: "3.0.3",
     date: "2026-12-01",
     summary:

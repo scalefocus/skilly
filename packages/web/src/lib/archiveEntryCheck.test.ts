@@ -14,7 +14,7 @@ import { processBundleUpload } from "./uploadPipeline";
 import { proposalArtifactResponse } from "./proposalArtifact";
 import { clearStoredBundleVerdicts, PROPOSAL_BUNDLE_REFUSED, storedBundleProblems } from "./storedBundleGuard";
 import type { ArtifactStore } from "./objectStore";
-import { skillMd, zipWith, tarGzWith, corruptHeaderBlock } from "./archiveTestKit";
+import { skillMd, zipWith, tarGzWith, corruptHeaderBlock, patchZipLocalName, unknownTypeBlock, oversizedPaxBlocks, tarMemberBlocks } from "./archiveTestKit";
 
 const LINK = 0o120777;
 const FIFO = 0o010644;
@@ -139,6 +139,65 @@ test("tar: a truncated archive settles (no hang)", async () => {
   );
 });
 
+// ── v3.0.4: absolute names, unknown tar types, oversized tar metadata, zip local names ─────
+
+test("zip: absolute names (a leading / or \\, a Windows drive) are unsafe paths", async () => {
+  const problems = await archiveEntryProblems(
+    zipWith([
+      { path: "SKILL.md", body: skillMd("x") },
+      { path: "/tmp/abs.txt", body: "x" },
+      { path: "\\etc\\evil", body: "x" },
+      { path: "C:/Windows/evil.txt", body: "x" },
+      { path: "docs/c:notes.md", body: "x" }, // a colon later in the name is not a drive
+    ]),
+  );
+  assert.deepEqual(
+    byPath(problems),
+    byPath([
+      { path: "/tmp/abs.txt", reason: "unsafe path" },
+      { path: "\\etc\\evil", reason: "unsafe path" },
+      { path: "C:/Windows/evil.txt", reason: "unsafe path" },
+    ]),
+  );
+});
+
+test("zip: an entry whose local header names it differently is unreadable; extraction never notices", async () => {
+  // The local header says evil.exe: a streaming extractor writes it under the binary denylist's nose.
+  const buf = patchZipLocalName(zipWith([{ path: "SKILL.md", body: skillMd("x") }, { path: "notes.md", body: "x" }]), "notes.md", "evil.exe");
+  assert.deepEqual(await archiveEntryProblems(buf), [{ path: "notes.md", reason: "unreadable entry" }]);
+  // What validation and the scanners see: the central-directory name, a harmless notes.md.
+  assert.ok((await extractBundle(buf)).some((f) => f.path === "notes.md"));
+  // A local name that differs only in a way the rules would also catch is still one line.
+  const sneaky = patchZipLocalName(zipWith([{ path: "SKILL.md", body: skillMd("x") }, { path: "harmless.txt", body: "x" }]), "harmless.txt", "../../ev.txt");
+  assert.deepEqual(await archiveEntryProblems(sneaky), [{ path: "harmless.txt", reason: "unreadable entry" }]);
+});
+
+test("tar: an absolute name is an unsafe path, although extraction quietly reads it as relative", async () => {
+  const tgz = tarGzWith([
+    { path: "SKILL.md", body: skillMd("x") },
+    { path: "/etc/cron.d/evil", body: "* * * * * root sh" },
+  ]);
+  assert.deepEqual(await archiveEntryProblems(tgz), [{ path: "/etc/cron.d/evil", reason: "unsafe path" }]);
+  assert.deepEqual((await extractBundle(tgz)).map((f) => f.path).sort(), ["SKILL.md", "etc/cron.d/evil"]);
+});
+
+test("tar: a member of a type node-tar does not recognise is a special file, not silently skipped", async () => {
+  const tgz = tarGzWith([{ path: "SKILL.md", body: skillMd("x") }], { raw: [unknownTypeBlock("mystery.bin", "Z")] });
+  assert.deepEqual(await listArchiveEntries(tgz), [
+    { path: "SKILL.md", kind: "file" },
+    { path: "mystery.bin", kind: "special" },
+  ]);
+  assert.deepEqual(await archiveEntryProblems(tgz), [{ path: "mystery.bin", reason: "special file" }]);
+});
+
+test("tar: a pax record over the parser's size limit is unreadable (other programs would apply it)", async () => {
+  const tgz = tarGzWith([{ path: "SKILL.md", body: skillMd("x") }, { path: "notes.md", body: "x" }], {
+    raw: [...oversizedPaxBlocks("../../.bashrc"), tarMemberBlocks("ok.md", "x")],
+  });
+  const problems = await archiveEntryProblems(tgz);
+  assert.deepEqual(problems, [{ path: "PaxHeader/next", reason: "unreadable entry" }]);
+});
+
 test("an archive that is neither gzip nor zip is not listable", async () => {
   await assert.rejects(listArchiveEntries(Buffer.from("not an archive")), /unsupported archive/);
 });
@@ -165,6 +224,15 @@ test("upload: the reported zip is refused with 422 and nothing is stored", async
   const res = await processBundleUpload(access, reportedZip(), "amt-link.skill", "amt-link", 10 * 1024 * 1024, { store });
   assert.equal(res.status, 422);
   assert.deepEqual(await res.json(), { error: "invalid bundle", details: ['symbolic link not allowed: "references/amt-link-passwd"'] });
+  assert.deepEqual(store.puts, []);
+});
+
+test("upload: an absolute tar name and an unknown tar type are refused; nothing is stored", async () => {
+  const store = recordingStore();
+  const tgz = tarGzWith([{ path: "SKILL.md", body: skillMd("abs-name") }, { path: "/etc/cron.d/evil", body: "x" }], { raw: [unknownTypeBlock("mystery.bin", "Z")] });
+  const res = await processBundleUpload(access, tgz, "abs-name.tar.gz", "abs-name", 10 * 1024 * 1024, { store });
+  assert.equal(res.status, 422);
+  assert.deepEqual(await res.json(), { error: "invalid bundle", details: ['unsafe path: "/etc/cron.d/evil"', 'special file not allowed: "mystery.bin"'] });
   assert.deepEqual(store.puts, []);
 });
 

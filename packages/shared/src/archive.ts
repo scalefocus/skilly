@@ -83,11 +83,50 @@ export function zipEntryKind(externalAttributes: number): ArchiveEntryKind {
   return "special";
 }
 
+const ZIP_LOCAL_HEADER_SIGNATURE = 0x04034b50;
+const ZIP_LOCAL_HEADER_BYTES = 30;
+
+/**
+ * The name a zip entry's LOCAL file header stores, as raw bytes, read at the offset the central
+ * directory gives for it — or null when no local header is there. Streaming extractors read this
+ * name, not the central directory's.
+ */
+export function zipLocalHeaderName(archive: Uint8Array, offset: number): Uint8Array | null {
+  if (!Number.isInteger(offset) || offset < 0 || offset + ZIP_LOCAL_HEADER_BYTES > archive.length) return null;
+  const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
+  if (view.getUint32(offset, true) !== ZIP_LOCAL_HEADER_SIGNATURE) return null;
+  const start = offset + ZIP_LOCAL_HEADER_BYTES;
+  const end = start + view.getUint16(offset + 26, true);
+  return end > archive.length ? null : archive.subarray(start, end);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * A zip entry as the check sees it (§6 *Archive entry check*, "zip, two names"): its kind from
+ * the external attributes — unless its local file header is missing or names it differently,
+ * byte for byte, from the central directory. Then it is `invalid` (an unreadable entry): a
+ * streaming extractor would write the validated file under a name skilly never checked.
+ */
+export function zipEntryInfo(
+  archive: Uint8Array,
+  entry: { name: string; rawName: Uint8Array; externalAttributes: number; localHeaderOffset: number },
+): ArchiveEntryInfo {
+  const local = zipLocalHeaderName(archive, entry.localHeaderOffset);
+  if (local === null || !sameBytes(local, entry.rawName)) return { path: entry.name, kind: "invalid" };
+  return { path: entry.name, kind: zipEntryKind(entry.externalAttributes) };
+}
+
 /**
  * A tar member's kind from node-tar's entry type name (metadata records — pax headers, GNU
  * long-name records — never reach here: the parser consumes them). Only `File` and `Directory`
  * are what extraction writes out, so every other type is refused, including the rarely used
- * contiguous-file type that extraction would silently skip.
+ * contiguous-file type that extraction would silently skip, and any type node-tar does not
+ * recognise.
  */
 export function tarEntryKind(type: string): ArchiveEntryKind {
   if (type === "File") return "file";
@@ -95,6 +134,26 @@ export function tarEntryKind(type: string): ArchiveEntryKind {
   if (type === "SymbolicLink") return "symlink";
   if (type === "Link") return "hardlink";
   return "special";
+}
+
+/**
+ * The kind of a tar member node-tar SKIPS without reporting it as an entry (its `ignoredEntry`
+ * event). A metadata record over the parser's size limit is `invalid`: other programs would apply
+ * it to the next member's name, node-tar does not. Anything else is a type node-tar does not
+ * recognise — gnutar and bsdtar unpack it as a plain file skilly never read — so it is `special`.
+ */
+export function tarSkippedEntryKind(skipped: { type: string; meta: boolean }): ArchiveEntryKind {
+  return skipped.meta ? "invalid" : tarEntryKind(skipped.type);
+}
+
+/**
+ * True when an entry name is unsafe (§6 *Archive entry check*): `..` anywhere, or absolute — a
+ * leading `/` or a Windows drive such as `C:`. A `\` reads as `/`, the way extractors on Windows
+ * read it, in zip and tar names alike.
+ */
+export function isUnsafeEntryName(path: string): boolean {
+  const p = path.replace(/\\/g, "/");
+  return p.includes("..") || p.startsWith("/") || /^[A-Za-z]:/.test(p);
 }
 
 const REASON_BY_KIND: Partial<Record<ArchiveEntryKind, ArchiveEntryReason>> = {
@@ -105,13 +164,13 @@ const REASON_BY_KIND: Partial<Record<ArchiveEntryKind, ArchiveEntryReason>> = {
 };
 
 /** Every entry the check refuses, in archive order. One problem per entry: the entry's type wins
- *  over its name, then the "no `..` anywhere" name rule of §6 *Safe entry paths*. */
+ *  over its name, then the unsafe-name rule (`..` anywhere, or an absolute name). */
 export function findArchiveEntryProblems(entries: Iterable<ArchiveEntryInfo>): ArchiveEntryProblem[] {
   const out: ArchiveEntryProblem[] = [];
   for (const e of entries) {
     const byKind = REASON_BY_KIND[e.kind];
     if (byKind) out.push({ path: e.path, reason: byKind });
-    else if (e.path.includes("..")) out.push({ path: e.path, reason: "unsafe path" });
+    else if (isUnsafeEntryName(e.path)) out.push({ path: e.path, reason: "unsafe path" });
   }
   return out;
 }

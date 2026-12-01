@@ -4,14 +4,15 @@
 import { mkdtemp, rm, readFile, readdir, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { extract, Parser } from "tar";
+import { extract, Parser, type ReadEntry } from "tar";
 import AdmZip from "adm-zip";
 import {
   detectArchive,
   stripCommonPrefix,
   isJunkEntry,
-  zipEntryKind,
+  zipEntryInfo,
   tarEntryKind,
+  tarSkippedEntryKind,
   findArchiveEntryProblems,
   type ArchiveEntryInfo,
   type ArchiveEntryProblem,
@@ -125,10 +126,14 @@ export async function extractBundle(archive: Buffer, filename?: string, maxTotal
 
 function listZipEntries(buf: Buffer): ArchiveEntryInfo[] {
   // Central-directory entries, directory entries included; names exactly as stored.
-  return new AdmZip(buf).getEntries().map((e) => ({ path: e.entryName, kind: zipEntryKind(e.header.attr) }));
+  // Each entry's local file header name is compared with its central-directory name too (§6
+  // "zip, two names"): streaming extractors read the local one.
+  return new AdmZip(buf).getEntries().map((e) =>
+    zipEntryInfo(buf, { name: e.entryName, rawName: e.rawEntryName, externalAttributes: e.header.attr, localHeaderOffset: e.header.offset }),
+  );
 }
 
-/** Every tar member the parser reports, plus every header it rejected and skipped (`invalid`). */
+/** Every tar member the parser reports, plus every header it rejected or skipped. */
 export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
   return new Promise((resolve, reject) => {
     const out: ArchiveEntryInfo[] = [];
@@ -143,6 +148,9 @@ export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
     parser.on("warn", (code: string, _message: unknown, data?: { header?: { path?: unknown } }) => {
       if (code === "TAR_ENTRY_INVALID") out.push({ path: String(data?.header?.path ?? ""), kind: "invalid" });
     });
+    // A member the parser skips without reporting it as an entry: a type it does not recognise,
+    // or a metadata record over its size limit. The parser discards the member's data itself.
+    parser.on("ignoredEntry", (entry: ReadEntry) => out.push({ path: entry.path, kind: tarSkippedEntryKind(entry) }));
     parser.on("error", reject);
     parser.on("close", () => resolve(out));
     parser.end(buf);

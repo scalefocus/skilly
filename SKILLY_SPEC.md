@@ -869,7 +869,7 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   validation error (`unsafe path: <path>`) on every ingest path — hosted upload, publish
   re-validation, pointer mirror, the MCP inline upload — and the MCP resource path reader
   (`isSafeBundlePath`, §29) is the same predicate plus its 512-character cap. Links, special
-  files and `..` names never reach this rule: at ingest the archive entry check (next bullet)
+  files, `..` names and absolute names never reach this rule: at ingest the archive entry check (next bullet)
   refuses the whole bundle, and a read of an already stored artifact keeps the extraction
   behaviour described there. The path rule is what makes the *names* of the extracted entries
   safe for the git tree writer (§6 *Serving architecture*, §22).
@@ -884,17 +884,34 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
     socket, or any other type that is not a regular file or a directory).
     - *tar:* any member that is not a regular file or a directory, once the format's own
       metadata records (pax headers, GNU long-name records) are consumed. "Regular file" is the
-      type extraction writes out, so the rarely used contiguous-file type counts as special.
+      type extraction writes out, so the rarely used contiguous-file type counts as special. So
+      does a **type the tar parser does not recognise**: the parser skips such a member without
+      reporting it, so the check must ask for skipped members explicitly, and gnutar and bsdtar
+      unpack an unknown type as an ordinary file that skilly never read.
     - *tar, unreadable headers:* a member header the tar parser rejects and skips (a bad
       checksum, a link with no target, a regular file that carries one) is refused too.
-      Extraction skips it as well, but another tar program may still unpack it, unscanned.
+      Extraction skips it as well, but another tar program may still unpack it, unscanned. A
+      metadata record the parser skips because it is over its size limit (a pax header or long
+      name larger than 1 MB) counts as unreadable: the parser then names the next member by its
+      plain header while other programs apply the record, so the two would disagree on the name.
     - *zip:* any central-directory entry, directory entries included, whose Unix file-type bits
       (the top four bits of the mode stored in the high 16 bits of the external attributes) are
       set to anything other than regular file (`0100000`) or directory (`0040000`). An entry with
       no type bits is a regular file. The "made by" host byte is **not** consulted, so an archive
       cannot hide a link by claiming another host system.
-  - named with **`..` anywhere in its path** (zip names are compared after `\` becomes `/`), the
-    same "no `..` anywhere" rule as *Safe entry paths*.
+    - *zip, two names:* each entry's name is stored twice, in the central directory (what skilly
+      and most extractors read) and in the entry's own local file header (what streaming
+      extractors read). An entry whose **local header name is not byte-for-byte its
+      central-directory name**, or whose local header is not at the offset the central directory
+      gives, is refused as an unreadable entry. Otherwise the file skilly validated and scanned as
+      `notes.md` could unpack elsewhere as `../.bashrc`, or as `run.exe` past the binary denylist.
+  - named with an **unsafe path**: the name contains **`..` anywhere** (the same "no `..`
+    anywhere" rule as *Safe entry paths*), or it is **absolute**: it starts with `/`, or with a
+    Windows drive such as `C:`. Names are compared after `\` becomes `/` in both formats, the way
+    extractors on Windows read them, so `\etc\x` and `..\x` count too. Extraction silently turns
+    an absolute tar name into a relative one (`/etc/x` is read as `etc/x`), so without this rule
+    skilly would validate one name and store another that some extractors write outside the
+    target folder.
 
   The refusal is the validation error shape, `422 { error: "invalid bundle", details: [...] }`,
   with one line per offending entry: `symbolic link not allowed: "<path>"`,
@@ -926,14 +943,17 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
     only regular files (§64). An upstream repository that contains symlinks still mirrors,
     without them.
   - **Not covered.** `__MACOSX/` and `.DS_Store` entries stay ignored junk, since nearly every
-    macOS-made zip has them. They are checked for links and `..` names like any entry, but their
-    content is neither validated nor scanned and stays in the stored archive. The zip check reads
-    the central directory, the table standard extractors use; an archive whose local headers
-    disagree with it is not detected.
+    macOS-made zip has them. They are checked for links and unsafe names like any entry, but their
+    content is neither validated nor scanned and stays in the stored archive. The zip check starts
+    from the central directory: a local file header that no central-directory entry points at
+    (data a streaming extractor could still find by scanning the archive front to back) is not
+    detected.
   - **Tests.** Unit: the shared rule over zip entries (a link marked with a Unix host byte and
     with a non-Unix one, a FIFO, a directory entry carrying link bits, a Windows-made entry with
-    no type bits, `..` and `..\` names, a link under `__MACOSX/`) and over tar members (symlink,
-    hard link, FIFO, a header with a bad checksum, a pax long name on a regular file).
+    no type bits, `..` and `..\` names, a link under `__MACOSX/`, a local header name that differs
+    from the central-directory name, `/x`, `\x` and `C:x` names) and over tar members (symlink,
+    hard link, FIFO, a header with a bad checksum, a pax long name on a regular file, an unknown
+    member type, an absolute name, a pax header over the parser's size limit).
     Integration: `POST /api/uploads` and the
     MCP inline upload refuse a zip and a tar.gz that carry a link and store nothing; a clean
     bundle with macOS junk still uploads; both download routes answer `409` for a stored bundle
@@ -982,7 +1002,9 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   `GET /api/skills/:ns/:slug/download` with no `format`, with `format=tar.gz`, and with
   `format=skill` on a zip-backed artifact. A bundle ingested since the check exists always passes.
   A bundle stored earlier may not, and it is then **not served**: the route answers `409` with
-  `{ error }` and no bytes.
+  `{ error }` and no bytes. When the check is made stricter (as it was in v3.0.4, which added
+  absolute names, unknown tar types, oversized tar metadata and mismatched zip names), a stored
+  bundle that passed before can start failing here; it stays installable.
   - The message for a skill is *"This bundle contains a link or an unsafe file name, so skilly
     does not serve it as a file. Install the skill with its install command instead."* For a
     proposal it is *"This bundle contains a link or an unsafe file name, so skilly does not serve
@@ -2052,7 +2074,7 @@ REST under `/api`, **session-authenticated** (Auth.js/Entra — there is **no PA
 - `GET /api/propose/ai-draft` → `{ available, remainingToday, dailyCap }` (§64.5, §40.17); `POST /api/propose/ai-draft` — **Draft with AI** (§43.5): hosted bundle (multipart), pointer or reuse source → `{ description, usage, categories: [{ name, isNew }] }`; 409 `ai_unavailable`, 413/422 source errors, 429 `draft_rate_limited` (`scope`, `retryAt`, `cap`), 502 `draft_failed`. Nothing persisted.
 - **Repository import (§64):** `POST /api/propose/import/scan` — list a git repo's `SKILL.md` folders at a ref with name, description, last-changed date and importability (§64.3); `POST /api/propose/import` — submit up to 50 skills as one import, one ordinary pointer proposal (or direct publish) each, outcome per skill (§64.6). `GET /api/proposals` gains `import=`; `GET /api/proposals/:id` gains `import` (§64.7).
 - `POST /api/icons` — **skill icon upload** (§33): multipart, any signed-in user, rate-limited; PNG/JPEG/WebP by magic bytes, **413** over 512 KB, **422** for an unsupported/undersized/oversized image; normalized server-side to a 256×256 PNG and stored content-addressed → `{ sha256, url }`. The hash is then referenced from the proposal/publish payload, where `verifySubmissionPayload` enforces **ownership** (uploaded by the caller, or equal to the target skill's current icon). The web form never sends the picked file itself — it uploads its own **256×256 PNG** crop (§33.3), so the 512 KB cap binds API callers only and is independent of the form's **10 MB** source limit.
-- `POST /api/uploads` — hosted bundle upload (validate + scan + store, §6); an unparseable multipart body is a clear 400, not a 500 (§6); an archive that lists a link, a special file or a `..` entry name is a `422` (§6 *Archive entry check*). **Chunked variant** for bundles larger than the configured chunk size (§6): `POST /api/uploads/chunked` (start; sweeps ≥2h-old orphans, returns `{uploadId, chunkBytes}`), `PUT /api/uploads/chunked/:id/parts/:index` (raw octet-stream part), `POST /api/uploads/chunked/:id/complete` (assemble → identical validate/scan/store; same response shape as the single-shot upload), `DELETE /api/uploads/chunked/:id` (abort). `GET /api/pointer/refs` — upstream ref autocomplete. `GET /api/harnesses`, `GET /api/categories`.
+- `POST /api/uploads` — hosted bundle upload (validate + scan + store, §6); an unparseable multipart body is a clear 400, not a 500 (§6); an archive that lists a link, a special file, an unreadable entry or an unsafe (`..` or absolute) entry name is a `422` (§6 *Archive entry check*). **Chunked variant** for bundles larger than the configured chunk size (§6): `POST /api/uploads/chunked` (start; sweeps ≥2h-old orphans, returns `{uploadId, chunkBytes}`), `PUT /api/uploads/chunked/:id/parts/:index` (raw octet-stream part), `POST /api/uploads/chunked/:id/complete` (assemble → identical validate/scan/store; same response shape as the single-shot upload), `DELETE /api/uploads/chunked/:id` (abort). `GET /api/pointer/refs` — upstream ref autocomplete. `GET /api/harnesses`, `GET /api/categories`.
 
 **Consumption (git gateway — on the worker, NOT `/api/fetch`)**
 - The authenticated **git smart server** serves `/<ns>/<slug>.git/{info/refs,git-upload-pack}` with token-in-URL basic auth; validates the token (including, for personal tokens, that the **owning user is `status='active'`** — §23 Gateway), enforces visibility, logs to `access_log` (never credentials), stamps install-token use. There is **no `/api/fetch`** route. It also serves `GET /<ns>/<slug>.git/skilly/statement/v<semver>` (§73.10): the version's signed statements, with the same credentials and checks as a clone, never counted as a clone, install or adoption.
@@ -2907,13 +2929,16 @@ responsibilities. Hardening that pins or clarifies invariants here:
   ingest (no control bytes, backslash, leading `/`, empty/`.`/`..` segments) and again by the
   worker's tree writer, and `git mktree` runs in `-z` mode — a file name can no longer inject tree
   records (symlinks/gitlinks) into a served repo (October 2026 OWASP review, V2).
-- **Links and `..` names inside stored bundles** (§6 *Archive entry check* / *Verbatim downloads
-  are guarded*): an uploaded archive that lists a symbolic link, a hard link, a special file or a
-  `..` entry name is refused at ingest (web upload, chunked upload, MCP inline upload), and a
-  bundle stored earlier that lists one is not served by the two verbatim download routes (`409`).
-  Before this, extraction skipped or misread such entries, so no scanner or reviewer saw them,
-  while the stored archive was served unchanged and re-created them on the downloader's machine
-  (reported December 2026). The git gateway was never affected: served repositories hold only
+- **Links and unsafe names inside stored bundles** (§6 *Archive entry check* / *Verbatim downloads
+  are guarded*): an uploaded archive that lists a symbolic link, a hard link, a special file, an
+  unreadable entry or an unsafe entry name (`..` anywhere, or absolute) is refused at ingest (web
+  upload, chunked upload, MCP inline upload), and a bundle stored earlier that lists one is not
+  served by the two verbatim download routes (`409`). Before this, extraction skipped, misread or
+  rewrote such entries, so no scanner or reviewer saw them, while the stored archive was served
+  unchanged and re-created them on the downloader's machine (reported December 2026). Since
+  v3.0.4 the check also covers tar member types the parser does not recognise, tar metadata over
+  the parser's size limit, and a zip entry whose local header name differs from its
+  central-directory name. The git gateway was never affected: served repositories hold only
   regular files.
 - **October 2026 OWASP review, round 2 (§49):** the scan gate **fails closed** and hosted uploads are AV-scanned; pointer versions are pinned to a **commit**, re-verified at mirror time, and a `critical` verdict **quarantines** instead of activating; every skill-addressed route and the git gateway answer **404 before any status/capability/token-scope response** for a skill the caller cannot see; `/oauth/authorize` **never redirects on a malformed request** and script-capable redirect schemes are refused; the audit trim runs in a **`SECURITY DEFINER`** function with the app role's UPDATE/DELETE revoked again; SCIM provisioning and gateway refusals are **audited/recorded**; the AI base URL is SSRF-checked; artifact bytes are **hash-verified before every synthesis**; deploy pins images and scopes the object-store account.
 - **Rate limiting (worker HTTP surfaces)**: the worker's HTTP surfaces are fronted by

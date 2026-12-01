@@ -4,14 +4,15 @@
 import { mkdtemp, rm, readFile, readdir, stat, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { extract, Parser } from "tar";
+import { extract, Parser, type ReadEntry } from "tar";
 import AdmZip from "adm-zip";
 import {
   detectArchive,
   stripCommonPrefix,
   isJunkEntry,
-  zipEntryKind,
+  zipEntryInfo,
   tarEntryKind,
+  tarSkippedEntryKind,
   findArchiveEntryProblems,
   type ArchiveEntryInfo,
   type ArchiveEntryProblem,
@@ -111,10 +112,13 @@ export async function extractBundle(archive: Buffer, maxTotalBytes: number = DEF
 // MCP inline upload (an ingest) calls it; reads of stored artifacts keep extracting as before.
 
 function listZipEntries(buf: Buffer): ArchiveEntryInfo[] {
-  return new AdmZip(buf).getEntries().map((e) => ({ path: e.entryName, kind: zipEntryKind(e.header.attr) }));
+  // The local file header name is compared with the central-directory name too (§6 "zip, two names").
+  return new AdmZip(buf).getEntries().map((e) =>
+    zipEntryInfo(buf, { name: e.entryName, rawName: e.rawEntryName, externalAttributes: e.header.attr, localHeaderOffset: e.header.offset }),
+  );
 }
 
-/** Every tar member the parser reports, plus every header it rejected and skipped (`invalid`). */
+/** Every tar member the parser reports, plus every header it rejected or skipped. */
 export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
   return new Promise((resolve, reject) => {
     const out: ArchiveEntryInfo[] = [];
@@ -127,6 +131,8 @@ export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
     parser.on("warn", (code: string, _message: unknown, data?: { header?: { path?: unknown } }) => {
       if (code === "TAR_ENTRY_INVALID") out.push({ path: String(data?.header?.path ?? ""), kind: "invalid" });
     });
+    // A member skipped without being reported: an unknown type, or oversized metadata.
+    parser.on("ignoredEntry", (entry: ReadEntry) => out.push({ path: entry.path, kind: tarSkippedEntryKind(entry) }));
     parser.on("error", reject);
     parser.on("close", () => resolve(out));
     parser.end(buf);
