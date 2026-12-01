@@ -57,12 +57,60 @@ function tarMember(e: TarSpec): Buffer {
   return Buffer.concat([block, body, pad]);
 }
 
+/** One member's raw blocks (header, body, padding), for `tarGzWith`'s `raw` list. */
+export function tarMemberBlocks(path: string, body: string): Buffer {
+  return tarMember({ path, body });
+}
+
 /** A gzipped ustar archive of the given members (plus the two end-of-archive blocks). */
 export function tarGzWith(entries: TarSpec[], opts: { raw?: Buffer[]; noEnd?: boolean } = {}): Buffer {
   const parts = entries.map(tarMember);
   if (opts.raw) parts.push(...opts.raw);
   if (!opts.noEnd) parts.push(Buffer.alloc(1024));
   return gzipSync(Buffer.concat(parts));
+}
+
+/** Rewrite the LOCAL file header name of the zip entry whose central-directory name is `central`
+ *  (same byte length), leaving the central directory as it was — what a zip-confusion archive does. */
+export function patchZipLocalName(zip: Buffer, central: string, local: string): Buffer {
+  if (Buffer.byteLength(central) !== Buffer.byteLength(local)) throw new Error("names must have the same byte length");
+  const out = Buffer.from(zip);
+  const entry = new AdmZip(out).getEntry(central);
+  if (!entry) throw new Error(`no entry ${central}`);
+  out.write(local, entry.header.offset + 30, "utf8");
+  return out;
+}
+
+/** Recompute a ustar header block's checksum after its bytes were edited. */
+function resum(block: Buffer): Buffer {
+  block.fill(0x20, 148, 156);
+  let sum = 0;
+  for (const b of block) sum += b;
+  block.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  return block;
+}
+
+/** A body-less tar member whose type flag is one node-tar does not recognise (e.g. `Z`). */
+export function unknownTypeBlock(path: string, typeFlag: string): Buffer {
+  const block = Buffer.alloc(512);
+  new Header({ path, type: "File" as never, size: 0, mode: 0o644, uid: 0, gid: 0, mtime: new Date(0) }).encode(block, 0);
+  block.write(typeFlag, 156, 1, "ascii");
+  return resum(block);
+}
+
+/** A pax extended header (`x`) whose body is over node-tar's 1 MB metadata limit, naming the next
+ *  member `paxPath`. node-tar skips it; tar programs that apply it would rename the next member. */
+export function oversizedPaxBlocks(paxPath: string): Buffer[] {
+  const record = (k: string, v: string) => {
+    const rest = ` ${k}=${v}\n`;
+    let len = rest.length + 1;
+    while (String(len).length + rest.length !== len) len = String(len).length + rest.length;
+    return `${len}${rest}`;
+  };
+  const body = Buffer.from(record("path", paxPath) + record("comment", "x".repeat(1024 * 1024 + 16)), "utf8");
+  const block = Buffer.alloc(512);
+  new Header({ path: "PaxHeader/next", type: "ExtendedHeader" as never, size: body.length, mode: 0o644, uid: 0, gid: 0, mtime: new Date(0) }).encode(block, 0);
+  return [block, body, Buffer.alloc((512 - (body.length % 512)) % 512)];
 }
 
 /** A 512-byte tar header block with a corrupted checksum — the parser rejects and skips it. */

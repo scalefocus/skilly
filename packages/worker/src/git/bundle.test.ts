@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gzipSync, gunzipSync } from "node:zlib";
 import { create, Header } from "tar";
 import AdmZip from "adm-zip";
 import { extractBundle, listArchiveEntries, archiveEntryProblems } from "./bundle.js";
@@ -86,6 +86,29 @@ test("archive entry check: a zip symlink is refused whatever host byte it claims
     const misread = (await extractBundle(buf)).find((f) => f.path === "references/amt-link-passwd");
     assert.equal(Buffer.from(misread!.bytes).toString("utf8"), "/etc/passwd");
   }
+});
+
+test("archive entry check (v3.0.4): absolute tar names, unknown tar types and two-named zip entries are refused", async () => {
+  // A tar member with a type node-tar does not know ("Z"): node-tar skips it without an entry event.
+  const unknown = Buffer.alloc(512);
+  new Header({ path: "mystery.bin", type: "File" as never, size: 0, mode: 0o644, uid: 0, gid: 0, mtime: new Date(0) }).encode(unknown, 0);
+  unknown.write("Z", 156, 1, "ascii");
+  unknown.fill(0x20, 148, 156);
+  let sum = 0;
+  for (const b of unknown) sum += b;
+  unknown.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  const withAbs = gunzipSync(tarGzWith([{ path: "SKILL.md", body: SKILL }, { path: "/etc/cron.d/evil", body: "x" }]));
+  const tgz = gzipSync(Buffer.concat([withAbs.subarray(0, withAbs.length - 1024), unknown, Buffer.alloc(1024)]));
+  assert.deepEqual(await archiveEntryProblems(tgz), [
+    { path: "/etc/cron.d/evil", reason: "unsafe path" },
+    { path: "mystery.bin", reason: "special file" },
+  ]);
+
+  // A zip whose local header names the entry differently from its central directory.
+  const zip = zipWith([{ path: "SKILL.md", body: SKILL }, { path: "notes.md", body: "x" }]);
+  const entry = new AdmZip(zip).getEntry("notes.md")!;
+  zip.write("evil.exe", entry.header.offset + 30, "utf8");
+  assert.deepEqual(await archiveEntryProblems(zip), [{ path: "notes.md", reason: "unreadable entry" }]);
 });
 
 test("archive entry check: tar links/FIFOs and `..` names are refused; clean archives pass", async () => {

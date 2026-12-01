@@ -5,7 +5,11 @@ import {
   stripCommonPrefix,
   isJunkEntry,
   zipEntryKind,
+  zipEntryInfo,
+  zipLocalHeaderName,
   tarEntryKind,
+  tarSkippedEntryKind,
+  isUnsafeEntryName,
   findArchiveEntryProblems,
   formatArchiveEntryProblems,
   quoteEntryPath,
@@ -97,6 +101,61 @@ test("findArchiveEntryProblems refuses links, special files, unreadable entries 
     { path: "..\\..\\evil.txt", reason: "unsafe path" },
     { path: "notes..md", reason: "unsafe path" },
   ]);
+});
+
+test("isUnsafeEntryName: `..` anywhere, a leading / or \\, or a Windows drive; normalised spellings pass", () => {
+  for (const bad of ["../x", "a/../b", "..\\x", "notes..md", "/etc/passwd", "\\etc\\passwd", "//server/share/x", "C:/Windows/x", "c:\\x", "C:x"]) {
+    assert.equal(isUnsafeEntryName(bad), true, bad);
+  }
+  for (const ok of ["SKILL.md", "./SKILL.md", "./", "a/./b.md", "scripts/", "docs/c:notes.md", "__MACOSX/._SKILL.md", "ünïcödé/файл.md"]) {
+    assert.equal(isUnsafeEntryName(ok), false, ok);
+  }
+});
+
+test("findArchiveEntryProblems refuses absolute names as unsafe paths", () => {
+  assert.deepEqual(findArchiveEntryProblems([entry("SKILL.md"), entry("/etc/cron.d/x"), entry("C:x"), entry("/", "directory")]), [
+    { path: "/etc/cron.d/x", reason: "unsafe path" },
+    { path: "C:x", reason: "unsafe path" },
+    { path: "/", reason: "unsafe path" },
+  ]);
+});
+
+test("tarSkippedEntryKind: oversized metadata is unreadable, an unknown type is special", () => {
+  assert.equal(tarSkippedEntryKind({ type: "ExtendedHeader", meta: true }), "invalid");
+  assert.equal(tarSkippedEntryKind({ type: "NextFileHasLongPath", meta: true }), "invalid");
+  assert.equal(tarSkippedEntryKind({ type: "Unsupported", meta: false }), "special");
+  assert.equal(tarSkippedEntryKind({ type: "SolarisACL", meta: false }), "special");
+});
+
+/** A zip local file header (30 fixed bytes, then the name) at `offset` in a buffer of `size` bytes. */
+function localHeaderAt(name: string, offset = 0, size = 64): Uint8Array {
+  const buf = new Uint8Array(size);
+  const view = new DataView(buf.buffer);
+  view.setUint32(offset, 0x04034b50, true);
+  const raw = new TextEncoder().encode(name);
+  view.setUint16(offset + 26, raw.length, true);
+  buf.set(raw, offset + 30);
+  return buf;
+}
+const enc = (s: string) => new TextEncoder().encode(s);
+const LINK_ATTRS = (0o120777 << 16) >>> 0;
+
+test("zipLocalHeaderName reads the local name at the central directory's offset, or null", () => {
+  assert.deepEqual(zipLocalHeaderName(localHeaderAt("notes.md", 4), 4), enc("notes.md"));
+  assert.equal(zipLocalHeaderName(localHeaderAt("notes.md", 4), 0), null, "no signature there");
+  assert.equal(zipLocalHeaderName(localHeaderAt("notes.md"), 60), null, "header past the end");
+  assert.equal(zipLocalHeaderName(localHeaderAt("notes.md"), -1), null);
+  const truncated = localHeaderAt("a-very-long-name.md").subarray(0, 40); // the name runs past the end
+  assert.equal(zipLocalHeaderName(truncated, 0), null);
+});
+
+test("zipEntryInfo: matching names keep the attribute kind; a different or missing local name is unreadable", () => {
+  const archive = localHeaderAt("notes.md");
+  const base = { name: "notes.md", rawName: enc("notes.md"), localHeaderOffset: 0 };
+  assert.deepEqual(zipEntryInfo(archive, { ...base, externalAttributes: 0 }), { path: "notes.md", kind: "file" });
+  assert.deepEqual(zipEntryInfo(archive, { ...base, externalAttributes: LINK_ATTRS }), { path: "notes.md", kind: "symlink" });
+  assert.deepEqual(zipEntryInfo(localHeaderAt("evil.exe"), { ...base, externalAttributes: 0 }), { path: "notes.md", kind: "invalid" });
+  assert.deepEqual(zipEntryInfo(archive, { ...base, externalAttributes: 0, localHeaderOffset: 9 }), { path: "notes.md", kind: "invalid" });
 });
 
 test("findArchiveEntryProblems: a link is reported once, by its type, even when its name also has `..`", () => {

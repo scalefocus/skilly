@@ -16,10 +16,12 @@ test.describe("submit validation (§78)", () => {
     await devSignIn(page);
     // A marker no other spec uses: whatever a refused request carried must not exist afterwards.
     const marker = `e2e-sv-${Date.now().toString(36)}`;
-    const body = (over: Record<string, unknown>, slug: unknown = marker) => ({
+    // `metadata` overrides the defaults key by key. A `skillSlug: undefined` override really sends no
+    // slug (JSON drops the key) — a defaulted parameter would have quietly sent the marker instead.
+    const body = (over: Record<string, unknown>, metadata: Record<string, unknown> = {}) => ({
       namespaceSlug: "team-a",
       semver: "1.0.0",
-      metadata: { skillSlug: slug, title: `${marker} title`, description: "submit validation probe", toolHarness: "generic", visibility: "org", categories: [] },
+      metadata: { skillSlug: marker, title: `${marker} title`, description: "submit validation probe", toolHarness: "generic", visibility: "org", categories: [], ...metadata },
       artifactObjectKey: `uploads/nobody/${marker}.bundle`,
       ...over,
     });
@@ -40,7 +42,7 @@ test.describe("submit validation (§78)", () => {
 
       // A NEW skill's slug: a quote and a parameter, an uppercase letter, missing.
       for (const slug of [`${marker}"; filename*=UTF-8''evil.html; y="`, `${marker}-UPPER`, undefined]) {
-        const res = await page.request.post(route, { data: body({}, slug) });
+        const res = await page.request.post(route, { data: body({}, { skillSlug: slug }) });
         expect(res.status(), `${route} ${JSON.stringify(slug)}`).toBe(422);
         const j = await res.json();
         expect(j.code).toBe("invalid_slug");
