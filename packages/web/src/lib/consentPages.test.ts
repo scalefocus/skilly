@@ -7,7 +7,9 @@ import {
   CONSENT_FAILURES,
   buildConsentErrorPage,
   buildHandoffPage,
+  consentClientFailure,
   consentPageResponse,
+  consentScreenModel,
   describeTarget,
   escapeHtml,
   isSafeHandoffTarget,
@@ -147,4 +149,55 @@ test("consentPageResponse: HTML, never cacheable, extra headers kept", async () 
   assert.equal(res.headers.get("retry-after"), "17");
   assert.equal(res.headers.get("location"), null);
   assert.equal(await res.text(), "<!doctype html>");
+});
+
+// ---------------------------------------------------------------------------------------------
+// §77.6 — what the consent screen says about the client. The line under the heading states where
+// the browser goes next, taken from THIS request's return address. It used to show the client's
+// self-declared `client_uri`, or the host of its FIRST registered address — neither of which is
+// necessarily where the code is sent.
+// ---------------------------------------------------------------------------------------------
+
+test("consent screen: the destination comes from the request, not from the client's other addresses", () => {
+  // Visual Studio Code's approved addresses: a local callback first, its own host second.
+  const client = { clientName: "Visual Studio Code", redirectUris: ["http://127.0.0.1:33418/", "https://vscode.dev/redirect"] };
+  // The request names the SECOND address. The old screen would have shown the first one's host.
+  assert.equal(consentScreenModel(client, { redirectUri: "https://vscode.dev/redirect" }).destination, "vscode.dev");
+  assert.equal(consentScreenModel(client, { redirectUri: "http://127.0.0.1:50123/" }).destination, "127.0.0.1 on this computer");
+});
+
+test("consent screen: the three kinds of return address", () => {
+  const client = { clientName: "Cursor" };
+  // Loopback: named, and the port left out — it is a free port the client picked a moment ago.
+  assert.equal(consentScreenModel(client, { redirectUri: "http://localhost:8787/callback" }).destination, "localhost on this computer");
+  assert.equal(consentScreenModel(client, { redirectUri: "http://127.0.0.1:8787/callback" }).destination, "127.0.0.1 on this computer");
+  // https: the host, with a non-default port because that is a different place.
+  assert.equal(consentScreenModel(client, { redirectUri: "https://claude.ai/api/mcp/auth_callback" }).destination, "claude.ai");
+  assert.equal(consentScreenModel(client, { redirectUri: "https://host.example:8443/cb" }).destination, "host.example:8443");
+  // An app scheme.
+  assert.equal(
+    consentScreenModel(client, { redirectUri: "cursor://anysphere.cursor-mcp/oauth/callback" }).destination,
+    "the cursor: app on this computer",
+  );
+});
+
+test("consent screen: the approved name, and who vouches for it — nothing the client declared", () => {
+  const model = consentScreenModel({ clientName: "Claude Code" }, { redirectUri: "http://localhost:49152/callback" });
+  assert.deepEqual(model, {
+    clientName: "Claude Code",
+    destination: "localhost on this computer",
+    vouch: "Approved for this registry by its administrators.",
+  });
+  // No field exists to carry a client_uri or a logo onto the screen.
+  assert.deepEqual(Object.keys(model).sort(), ["clientName", "destination", "vouch"]);
+});
+
+test("consent submit: only an approved, unblocked client that still exists is handed a browser", () => {
+  assert.equal(consentClientFailure({ blocked: false, approved: true }), null);
+  // Deleted while the screen was open.
+  assert.equal(consentClientFailure(null), "unknownClient");
+  assert.equal(consentClientFailure({ blocked: true, approved: true }), "blockedClient");
+  // §77.6: a client that registered itself and was never approved earns no code.
+  assert.equal(consentClientFailure({ blocked: false, approved: false }), "unknownClient");
+  assert.equal(CONSENT_FAILURES.unknownClient.message, "This client is no longer registered. Start the connection again from your MCP client.");
 });

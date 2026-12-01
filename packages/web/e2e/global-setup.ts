@@ -88,7 +88,8 @@ const PAGES = [
   "/system-log",
   "/tokens",
   "/achievements/00000000-0000-0000-0000-000000000000",
-  // The OAuth routes are POST-only route handlers: a GET answers 405 but compiles them all the same.
+  // The OAuth route handlers: /oauth/register answers 410 (retired, §77.3) and /oauth/consent a
+  // 405 to a GET, but the request compiles them all the same.
   "/oauth/register",
   "/oauth/authorize",
   "/oauth/consent",

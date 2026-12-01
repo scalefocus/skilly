@@ -21,19 +21,21 @@ async function seedUser(oid: string, email: string): Promise<string> {
 
 async function seedClient(): Promise<RegisteredClient> {
   const clientId = `mcp_dbtest_${Date.now()}`;
+  // §77: every insert names its source, and a client an admin created is approved from creation.
   const { rows } = await pool.query<{ id: string }>(
-    `insert into oauth_clients (client_id, client_name, redirect_uris)
-     values ($1, 'Pending Auth Client', $2) returning id`,
+    `insert into oauth_clients (client_id, client_name, redirect_uris, source, approved_at)
+     values ($1, 'Pending Auth Client', $2, 'manual', now()) returning id`,
     [clientId, ["http://127.0.0.1:8976/callback"]],
   );
   return {
     id: rows[0]!.id,
     clientId,
     clientName: "Pending Auth Client",
-    clientUri: null,
-    logoUri: null,
     redirectUris: ["http://127.0.0.1:8976/callback"],
     blocked: false,
+    source: "manual",
+    approved: true,
+    app: null,
   };
 }
 

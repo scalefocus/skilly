@@ -21,8 +21,8 @@ web:
   replicas: 2
   resources: {}
   # Express-style `trust proxy` for web (TRUST_PROXY): the number of proxies in front of web, so
-  # the OAuth dynamic-client-registration per-IP rate limit (§49.9) keys on the real client.
-  # "" = don't trust X-Forwarded-For (every DCR caller shares the ingress controller's bucket).
+  # the agent sync API (§69) records the real client address on each agent key.
+  # "" = don't trust X-Forwarded-For (no client address is recorded).
   trustProxy: ""
   # §69 agent sync API (docs/agent-sync-api.md). Off by default: the route answers 404.
   agentApi:

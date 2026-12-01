@@ -3,10 +3,7 @@ import assert from "node:assert/strict";
 import {
   pkceChallenge,
   verifyPkce,
-  validateRedirectUri,
-  redirectUriAllowed,
   resourceMatches,
-  validateDcr,
   coerceMcpEnabled,
   coerceMcpAccessTtlMinutes,
   coerceMcpRefreshTtlDays,
@@ -41,41 +38,6 @@ test("PKCE rejects malformed verifiers (too short, illegal chars) and an empty c
   assert.equal(verifyPkce(VERIFIER, ""), false);
 });
 
-test("redirect URI registration: https ok, loopback http ok, everything else refused", () => {
-  assert.equal(validateRedirectUri("https://app.example.com/cb"), null);
-  assert.equal(validateRedirectUri("http://127.0.0.1:8976/callback"), null);
-  assert.equal(validateRedirectUri("http://[::1]:1234/cb"), null);
-  assert.equal(validateRedirectUri("myapp://oauth/callback"), null);
-
-  assert.match(String(validateRedirectUri("http://evil.example.com/cb")), /loopback/);
-  assert.match(String(validateRedirectUri("http://localhost:3000/cb")), /127\.0\.0\.1/);
-  assert.match(String(validateRedirectUri("https://*.example.com/cb")), /wildcard/);
-  assert.match(String(validateRedirectUri("https://app.example.com/cb#frag")), /fragment/);
-  assert.match(String(validateRedirectUri("not a url")), /valid absolute URI/);
-  assert.match(String(validateRedirectUri("")), /non-empty/);
-});
-
-test("redirect URI registration refuses script-capable and local schemes (§49.5)", () => {
-  for (const u of ["javascript:alert(1)", "JavaScript://x/%0aalert(1)", "data:text/html,<script>1</script>", "vbscript:msgbox", "file:///etc/passwd", "blob:https://x.example/uuid", "about:blank"]) {
-    assert.match(String(validateRedirectUri(u)), /not allowed/, u);
-  }
-  assert.equal(validateRedirectUri("myapp://oauth/callback"), null);
-});
-
-test("redirect matching is exact, except loopback ports", () => {
-  const reg = ["https://app.example.com/cb", "http://127.0.0.1:1/callback"];
-  assert.equal(redirectUriAllowed(reg, "https://app.example.com/cb"), true);
-  // A different path, host or query on an https URI is NOT a match.
-  assert.equal(redirectUriAllowed(reg, "https://app.example.com/cb2"), false);
-  assert.equal(redirectUriAllowed(reg, "https://evil.example.com/cb"), false);
-  assert.equal(redirectUriAllowed(reg, "https://app.example.com/cb?x=1"), false);
-  // Loopback: any port, same path.
-  assert.equal(redirectUriAllowed(reg, "http://127.0.0.1:54321/callback"), true);
-  assert.equal(redirectUriAllowed(reg, "http://127.0.0.1:54321/other"), false);
-  // A non-loopback http URI never rides the port relaxation.
-  assert.equal(redirectUriAllowed(["http://127.0.0.1:1/cb"], "http://evil.example.com/cb"), false);
-});
-
 test("resource indicator: ours matches, another server's does not", () => {
   const canonical = "https://skilly.example.com/mcp";
   assert.equal(resourceMatches(canonical, undefined), true);
@@ -85,48 +47,6 @@ test("resource indicator: ours matches, another server's does not", () => {
   assert.equal(resourceMatches(canonical, "https://other.example.com/mcp"), false);
   assert.equal(resourceMatches(canonical, "https://skilly.example.com/other"), false);
   assert.equal(resourceMatches(canonical, "garbage"), false);
-});
-
-test("DCR accepts a normal public client and normalizes it", () => {
-  const r = validateDcr({
-    client_name: "  Claude Code  ",
-    redirect_uris: ["http://127.0.0.1:8976/callback", "http://127.0.0.1:8976/callback"],
-    token_endpoint_auth_method: "none",
-    grant_types: ["authorization_code", "refresh_token"],
-    response_types: ["code"],
-    software_id: "claude-code",
-    software_version: "1.2.3",
-  });
-  assert.equal(r.ok, true);
-  if (!r.ok) return;
-  assert.equal(r.client.clientName, "Claude Code");
-  assert.deepEqual(r.client.redirectUris, ["http://127.0.0.1:8976/callback"]);
-  assert.equal(r.client.softwareId, "claude-code");
-});
-
-test("DCR refuses confidential clients, bad grants, missing/bad redirect URIs", () => {
-  const noUris = validateDcr({ client_name: "x", redirect_uris: [] });
-  assert.equal(noUris.ok, false);
-
-  const secret = validateDcr({ redirect_uris: ["https://a.example/cb"], token_endpoint_auth_method: "client_secret_basic" });
-  assert.equal(secret.ok, false);
-  if (!secret.ok) assert.match(secret.error, /public clients/);
-
-  const badGrant = validateDcr({ redirect_uris: ["https://a.example/cb"], grant_types: ["client_credentials"] });
-  assert.equal(badGrant.ok, false);
-  if (!badGrant.ok) assert.match(badGrant.error, /client_credentials/);
-
-  const badUri = validateDcr({ redirect_uris: ["http://evil.example/cb"] });
-  assert.equal(badUri.ok, false);
-
-  const tooMany = validateDcr({ redirect_uris: Array.from({ length: 9 }, (_, i) => `https://a.example/cb${i}`) });
-  assert.equal(tooMany.ok, false);
-});
-
-test("DCR falls back to a placeholder name rather than failing", () => {
-  const r = validateDcr({ redirect_uris: ["https://a.example/cb"] });
-  assert.equal(r.ok, true);
-  if (r.ok) assert.equal(r.client.clientName, "Unnamed MCP client");
 });
 
 test("settings coercion: MCP ships ON, out-of-range values fall back to defaults", () => {
@@ -161,6 +81,9 @@ test("metadata documents point at the right split endpoints", () => {
   assert.deepEqual(md.code_challenge_methods_supported, ["S256"]);
   assert.deepEqual(md.grant_types_supported, ["authorization_code", "refresh_token"]);
   assert.deepEqual(md.token_endpoint_auth_methods_supported, ["none"]);
+  // §77.3: nothing registers itself, and identity documents are advertised.
+  assert.equal("registration_endpoint" in md, false);
+  assert.equal(md.client_id_metadata_document_supported, true);
 
   const prm = protectedResourceMetadata("https://skilly.example.com");
   assert.equal(prm.resource, "https://skilly.example.com/mcp");

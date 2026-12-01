@@ -70,7 +70,10 @@ test("AS metadata advertises PKCE S256, public clients, and both grants", async 
   assert.deepEqual(res.body.code_challenge_methods_supported, ["S256"]);
   assert.deepEqual(res.body.token_endpoint_auth_methods_supported, ["none"]);
   assert.deepEqual(res.body.grant_types_supported, ["authorization_code", "refresh_token"]);
-  assert.match(res.body.registration_endpoint, /\/oauth\/register$/);
+  // §77.3: nothing registers itself. No registration endpoint is advertised, and a client that
+  // publishes an identity document is told it may present its URL as client_id.
+  assert.equal("registration_endpoint" in res.body, false);
+  assert.equal(res.body.client_id_metadata_document_supported, true);
 });
 
 test("protected-resource metadata names the MCP endpoint (both well-known forms)", async () => {
@@ -118,6 +121,33 @@ test("a valid code + verifier mints an access + refresh pair", async () => {
     assert.notEqual(p, res.body.access_token);
     assert.notEqual(p, res.body.refresh_token);
   }
+});
+
+// §77.6: a client approved by its identity URL presents that URL as client_id. The token endpoint
+// compares it as an opaque string — no parsing, no fetch — so it must match exactly.
+test("an identity-URL client_id exchanges a code, compared as an opaque string", async () => {
+  const IDENTITY = "https://claude.ai/oauth/claude-code-client-metadata";
+  const fp = base();
+  fp.on("where t.kind = 'code'", codeRow({ client_id_public: IDENTITY, stored_redirect: "http://localhost:49152/callback" }));
+  fp.on("update oauth_tokens set used_at = now()", [{ ok: true }]);
+  const send = (clientId: string) =>
+    request(app(fp)).post("/oauth/token").type("form").send({
+      grant_type: "authorization_code",
+      code: "the-code",
+      code_verifier: VERIFIER,
+      redirect_uri: "http://localhost:49152/callback",
+      client_id: clientId,
+    });
+
+  // A trailing slash or a case change is another client, not this one.
+  for (const other of [`${IDENTITY}/`, IDENTITY.toUpperCase()]) {
+    const refused = await send(other);
+    assert.equal(refused.status, 400, other);
+    assert.equal(refused.body.error, "invalid_grant", other);
+  }
+  const res = await send(IDENTITY);
+  assert.equal(res.status, 200);
+  assert.ok(res.body.access_token && res.body.refresh_token);
 });
 
 test("a wrong PKCE verifier is refused", async () => {
@@ -256,18 +286,15 @@ test("revocation always answers 200 — no probing oracle — and takes the gran
 
 // ── Housekeeping ───────────────────────────────────────────────────────────────────────────────
 
-test("housekeeping prunes dead tokens, never-used client registrations and spent consent handoffs", async () => {
+test("housekeeping prunes dead tokens and spent consent handoffs, and never deletes a client", async () => {
   const fp = base();
   fp.on("delete from oauth_tokens", [{}, {}]);
-  fp.on("delete from oauth_clients", [{}]);
   fp.on("delete from oauth_pending_authorizations", [{}, {}, {}]);
   const out = await mcpHousekeeping(fp.pool);
-  assert.deepEqual(out, { tokens: 2, clients: 1, pending: 3 });
-  const clients = fp.matching("delete from oauth_clients")[0]!;
-  // Only registrations that never produced a grant, and only after the 7-day window.
-  assert.match(clients.sql, /last_used_at is null/);
-  assert.match(clients.sql, /7 days/);
-  assert.match(clients.sql, /not exists \(select 1 from oauth_grants/);
+  assert.deepEqual(out, { tokens: 2, pending: 3 });
+  // §77.3: clients are rows a platform admin approved. An approved client nobody has used yet —
+  // every built-in entry on the day of the upgrade — must survive housekeeping.
+  assert.equal(fp.matching("oauth_clients").length, 0);
   // Consent handoffs (§29) are single-use and 10-minute TTL'd: consumed OR expired both go.
   const pending = fp.matching("delete from oauth_pending_authorizations")[0]!;
   assert.match(pending.sql, /consumed_at is not null/);

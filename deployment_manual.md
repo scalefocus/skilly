@@ -46,7 +46,7 @@ backends:
 
 Key routing rule (any proxy must honor it): **`/scim/*`, `*.git/...`, `/mcp` and `/mcp/*`,
 `/oauth/token`, `/oauth/revoke` and `/.well-known/oauth-*` go to the worker; all other paths go to
-web** (including `/oauth/authorize`, `/oauth/register` and the `/mcp-server` page). Both share the
+web** (including `/oauth/authorize`, `/oauth/consent` and the `/mcp-server` page). Both share the
 same hostname so install URLs and SCIM/OIDC line up. Match `/mcp` as that path and `/mcp/*`, never
 as a string prefix: a `/mcp*` rule (or nginx `location /mcp`) also catches the `/mcp-server` page.
 
@@ -230,7 +230,7 @@ admin. `SKILLY_DEV_AUTH` is **dev-only** and must never be enabled in production
 | `S3_ENDPOINT` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET` | web, worker, minio-init (compose) | yes | Object storage connection + bucket. `S3_ACCESS_KEY` / `S3_SECRET_KEY` are a **bucket-scoped account** (compose's minio-init creates it), never the root pair |
 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | minio, minio-init (compose) | yes | Bundled MinIO root credentials — used only to bootstrap the bucket + scoped account |
 | `CLAMAV_HOST` / `CLAMAV_PORT` | web, worker | recommended | clamd address (compose: `clamav` / `3310`). Set on web too so hosted uploads are scanned at ingest |
-| `TRUST_PROXY` | web, worker | behind a proxy | Proxy hop count for the real client IP (install IPs + per-IP rate limits; on web the DCR limiter) |
+| `TRUST_PROXY` | web, worker | behind a proxy | Proxy hop count for the real client IP (install IPs + per-IP rate limits; on web the address recorded on each agent key) |
 | `AI_ALLOW_PRIVATE_BASE_URL` | web, worker | no | `1` = allow an AI provider base URL on any non-public address, loopback and link-local included (SSRF guard opt-in). For a provider on a private network (10.x, 172.16–31.x, 192.168.x, `.local` / `.internal`), a platform admin can use the AI integration card's *Allow private-network base URLs* switch instead |
 | `GIT_REPO_ROOT` | worker | yes | Filesystem path where skill git repos are synthesized (persist it!) |
 | `WORKER_PORT` | worker | no | Worker HTTP port (default 4000) |
@@ -452,6 +452,19 @@ checklist in [docs/agent-sync-api.md](docs/agent-sync-api.md#ops-checklist-entra
   - **Memory:** the web tier buffers the entire upload in memory (and the worker holds the bundle
     while packing/synthesizing), so size web/worker memory for your largest allowed bundle plus
     headroom. The 1 GB tier in particular needs generous limits on both.
+- **MCP clients are approved by platform admins (v3.0.0).** Nothing registers itself:
+  `/oauth/register` answers `410`, and a client can be used to sign in only when it is listed under
+  *Approved clients* on **Administration → MCP server**. Migration `0116` approves Claude Code,
+  VS Code, Cursor and Claude, deletes registrations that never led to a connection, and keeps the
+  rest under *Registered before approval was required*: their connections keep working, and none
+  accepts a new sign-in until an admin approves it. After the upgrade, review that list.
+  - Approving a client **by its identity URL** makes web fetch that URL once (outbound HTTPS from
+    the web tier, to a public address only). A registry with no outbound access adds the tool
+    **by hand** with the same return addresses; its users then paste a client ID from the MCP
+    server page.
+  - A sign-in refused for a client nobody approved, or for a return address a client is not
+    approved for, is recorded in the **System log** as `mcp_client_not_approved` or
+    `mcp_client_redirect_mismatch`.
 - **Observability:** scrape `/metrics` on web and worker; gate with `METRICS_TOKEN` if exposed.
 - **Audit integrity:** `/audit` has a "Verify integrity" action (the hash chain is tamper-evident).
 
@@ -463,6 +476,8 @@ checklist in [docs/agent-sync-api.md](docs/agent-sync-api.md#ops-checklist-entra
 |---|---|
 | A page shows `Cannot GET /<path>` (e.g. `/mcp-server`) | That is the worker's 404: the proxy sent a web page to the worker. Either the proxy is running an old Caddyfile (recreate it: `docker compose up -d --force-recreate --no-deps proxy`, see §10), or your own edge routes `/mcp` as a string prefix (match `/mcp` and `/mcp/*` only, see §1). |
 | Connecting an MCP client: **Approve does nothing**, the browser console reports a `form-action` Content Security Policy violation, and a second click says the request "expired or was already used" (skilly before v2.66.1) | An edge proxy replaced skilly's CSP with one whose `form-action` does not allow the client's redirect origin, so the browser dropped the redirect back to the client after the consent request had been used up. Upgrade to v2.66.1 or later: consent then hands the browser over through a skilly page and no longer depends on `form-action`. Stop replacing the header at the edge as well (§1). On an older version, let skilly's own CSP through on `/oauth/authorize`. |
+| Connecting an MCP client: **"This client isn't approved on this registry"**, or **"registered itself before this registry required administrator approval"** (v3.0.0 and later) | Clients need a platform admin's approval (see *Operations*). The first page prints the client's identity URL: approve it on **Administration → MCP server → Add a client → By identity URL**. For the second, either approve the client under *Registered before approval was required*, or have the user remove skilly from the tool and add it again from the MCP server page. |
+| Connecting an MCP client: **"redirect_uri does not match the return addresses approved for this client"** | The tool calls back to an address that is not approved for it, usually because its vendor changed the callback. The System log entry `mcp_client_redirect_mismatch` names the address. Refresh the client (one approved by its identity URL) or edit its return addresses on **Administration → MCP server**. |
 | `AADSTS50011: redirect URI … does not match` | The registered redirect URI ≠ `PUBLIC_BASE_URL`/`NEXTAUTH_URL` + `/api/auth/callback/azure-ad`. Make them identical (scheme, host, port, no trailing slash). Behind a proxy, use the external `https://` URL. |
 | Signed in but **no access** / `/admin` hidden | Your user/group membership isn't synced yet. Run SCIM provisioning or enable Graph reconciliation (7.4), and make sure you're in the bootstrap group. |
 | SCIM **Test Connection** fails / 401 | `SCIM_BEARER_TOKEN` mismatch, or the tenant URL isn't reachable from Azure (localhost needs a public tunnel). Confirm the proxy routes `/scim/*` → worker. |

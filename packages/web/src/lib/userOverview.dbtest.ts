@@ -254,7 +254,7 @@ before(async () => {
   await pool.query(`insert into user_achievements (user_id, key, earned_at) values ($1,'ov_retired_badge', now())`, [fx.subject]);
 
   fx.client = (await q1<{ id: string }>(
-    `insert into oauth_clients (client_id, client_name, redirect_uris) values ($1,'Ov MCP Client','{http://localhost/cb}') returning id`,
+    `insert into oauth_clients (client_id, client_name, redirect_uris, source, approved_at) values ($1,'Ov MCP Client','{http://localhost/cb}','manual',now()) returning id`,
     [`ov-client-${rid}`],
   )).id;
   await pool.query(`insert into oauth_grants (user_id, client_id) values ($1,$2)`, [fx.subject, fx.client]);

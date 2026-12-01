@@ -339,7 +339,7 @@ Core entities (Postgres). Field lists are indicative, not exhaustive.
 
 ### `oauth_clients` / `oauth_grants` / `oauth_tokens` (migration 0063; `audit_source` gains `mcp` in 0064, detailed in §29)
 - The **§29 MCP server**'s OAuth 2.1 authorization-server state. Deliberately **separate from `tokens`** (now install-only): different lifetime, different presentation (`Authorization` header, never a URL), different revocation model.
-- **`oauth_clients`** — `id`, `client_id` (unique), `client_name`, `client_uri`, `logo_uri`, `redirect_uris` (text[]), `token_endpoint_auth_method` (`none` — public clients only in v1), `software_id`, `software_version`, `registered_ip`, `created_at`, `last_used_at`, `blocked_at` (admin block). Written by open **Dynamic Client Registration**; unused registrations are pruned after 7 days.
+- **`oauth_clients`** — `id`, `client_id` (unique), `client_name`, `client_uri`, `logo_uri`, `redirect_uris` (text[]), `token_endpoint_auth_method` (`none` — public clients only in v1), `software_id`, `software_version`, `registered_ip`, `created_at`, `last_used_at`, `blocked_at` (admin block). Since §77 (migration 0116) also `source` (`metadata` | `manual` | `self_registered`), `app` (the documented tool the client serves; nullable, unique), `approved_at`, `approved_by_user_id` and `metadata_fetched_at`. A client exists only because a platform admin approved it: **dynamic registration is retired** (§77), and `self_registered` rows are what the old endpoint left behind.
 - **`oauth_grants`** — `id`, `user_id` (FK → `users`, CASCADE), `client_id` (FK → `oauth_clients`, CASCADE), `scope`, `created_at`, `last_used_at`, `revoked_at`, `revoked_by_user_id` (FK, SET NULL). **Partial unique on `(user_id, client_id)` where `revoked_at IS NULL`** — one live grant per user×client. This row **is** the "connection" listed and revoked on `/mcp-server`.
 - **`oauth_tokens`** — `id`, `grant_id` (FK → `oauth_grants`, CASCADE), `kind` (`code` | `access` | `refresh`), `hashed_token`, `expires_at`, `used_at`, `rotated_from_id` (self-FK — the rotation lineage behind refresh-reuse detection), `code_challenge`, `redirect_uri`, `resource` (last three are `kind='code'` only), `created_at`. One table, three kinds; swept by the worker's housekeeping sweep.
 
@@ -1316,7 +1316,7 @@ owner's accept and publication, **Awaiting destination** (§70.3).
   - **Agent sync (§69.8):** `agent_key.minted` for every agent key the sync API mints (actor = the user, `source = 'api'`; expiry, client IP, user agent, how many older keys the cap removed; **never the key**). High-volume by design: about ten rows per agent user per working day.
   - **Signed versions (§73.12):** `signing.key_registered` / `signing.key_reactivated` / `signing.key_revoked` (key lifecycle; the revoke carries the admin's reason), `signing.backfill_completed` / `signing.resign_completed` (worker counts), `skill.attestation_tree_mismatch` (the served tree no longer matches the artifact) and `skill.signature_mismatch_reported` (a user's report; paths and hashes, never contents). Signing an individual version is **not** audited; the append-only statement row is the record.
 - **Access/fetch logging** split into a separate high-volume `access_log` (restricted-skill fetches) so the provenance view stays readable. Clones made with a §69 agent key land here with `source = 'aion'`. **MCP resource reads** land here too (`source='mcp_resource'`, §29) — reads are never audited.
-- **MCP writes (§29)** reuse the **existing** action names (`proposal.*`, `skill.*`, …) — an MCP-submitted proposal is a proposal, not a new species of governance object — with the actor snapshot carrying the **MCP marker and the registered client name**. Additionally audited: **`mcp.grant_created`**, **`mcp.grant_revoked`** (by the user or an admin), **`mcp.client_blocked`** / **`mcp.client_unblocked`**, plus `settings.updated` for the `mcp_enabled` toggle. **Token mints and rotations are NOT audited** — high-volume machine traffic, telemetry not provenance (the same rule that keeps personal install-token use out of the audit log).
+- **MCP writes (§29)** reuse the **existing** action names (`proposal.*`, `skill.*`, …) — an MCP-submitted proposal is a proposal, not a new species of governance object — with the actor snapshot carrying the **MCP marker and the registered client name**. Additionally audited: **`mcp.grant_created`**, **`mcp.grant_revoked`** (by the user or an admin), **`mcp.client_blocked`** / **`mcp.client_unblocked`**, **`mcp.client_approved`** / **`mcp.client_updated`** / **`mcp.client_deleted`** (§77.13), plus `settings.updated` for the `mcp_enabled` toggle. **Token mints and rotations are NOT audited** — high-volume machine traffic, telemetry not provenance (the same rule that keeps personal install-token use out of the audit log).
   - **Skill quality (§41.10):** `skill.quality_reassess_requested` (actor; skill, version) and `job.quality_rescore_requested` (actor; row count). The sweep's own writes, AI calls and notifications are telemetry, **not audited**.
   - **Policy rules (§47.12):** `policy.rule_created`, `policy.rule_updated` (text before/after + revision numbers), `policy.rule_state_changed`, `policy.rule_deleted`, `proposal.policy_override`, `skill.policy_flagged` (system actor) and `skill.policy_flag_dismissed`; `proposal.routed_to_review` gains `reason: 'policy'`. Re-checks are `ai_prereview.rerun_requested`.
   - **AI pre-review (§46.12):** `ai_prereview.rerun_requested` (actor; proposal or skill+semver; run id) and `ai_prereview.finding_dispositioned` (actor; subject; fingerprint, category, severity, verdict, reason); the `ai_prereview_enabled` switch as `settings.updated`. Runs themselves are not audited.
@@ -1613,7 +1613,7 @@ Six core services: **Next.js app**, **SCIM/sync worker**, **Postgres**, **MinIO*
 - **Ops paths are internal-only at the proxy:** the dev Caddy sample answers **`404`** for `/healthz`, `/readyz` and `/metrics` (exact paths, matched before every other route) and never forwards them to web or worker. Probes and scrapes reach the containers directly — compose/Kubernetes probes and Prometheus never go through the proxy — so nothing legitimate breaks, and the public edge loses an unauthenticated path that runs a DB query (`/readyz`). Out-of-band readiness checks use the container network instead: the Jenkins deploy smoke check (and `deployment_manual.md` §8) runs `docker compose exec -T web wget -qO- http://localhost:3000/readyz` (busybox `wget` ships in the `node:20-alpine` web image), and the worker's `/readyz` likewise through `docker compose exec -T worker node -e "fetch('http://localhost:4000/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"` (the `node:20-slim` worker image has no `curl`/`wget`). The Helm chart is **not** changed: its Ingress is controller-agnostic (`className: ""`), so operators block these paths at their own ingress/edge (§22 *Rate limiting (worker HTTP surfaces)*).
 
 - **A deploy that changes the Caddyfile recreates the proxy.** Caddy reads its config only at startup, and the compose `proxy` mounts `./Caddyfile` as a single file, which keeps showing the old file once `git checkout` replaces it. `docker compose up --build -d` does not recreate a service whose image and settings are unchanged, so routing changes never loaded: v2.59.5 moved the MCP page to `/mcp-server`, and production kept sending it to the worker under the old `/mcp*` rule. The `proxy` service therefore carries `CADDYFILE_SHA256: ${CADDYFILE_SHA256:-}`, and the Jenkins deploy runs compose with it set to the Caddyfile's sha256, so the service config, and with it the container, changes exactly when the Caddyfile does. As its last step the deploy compares the Caddyfile the proxy container sees with the one checked out and **fails the build** on a difference, printing the recreate command (`docker compose up -d --force-recreate --no-deps proxy`). `deployment_manual.md` §10 gives the same commands for manual deploys.
-- **Hardening shipped with §49 (October 2026 OWASP review, round 2):** runtime images move to **Node 22** (`node:22-alpine` / `node:22-slim`, `engines.node >= 22`) and every third-party image in compose and Helm (Postgres, MinIO, ClamAV, Caddy, Alpine, Node) is **pinned by digest** and bumped through reviewed changes; the MinIO console port is bound to **`127.0.0.1:9001`** (never a host interface), and web/worker authenticate to MinIO with a **bucket-scoped service account** (`S3_ACCESS_KEY` / `S3_SECRET_KEY` are now distinct from `MINIO_ROOT_*` and created by a one-shot `minio-init` job — operators add the two new `.env` values); **`CLAMAV_HOST` is set on web as well as worker** so hosted uploads are AV-scanned (§49.2); the Caddy sample sets `X-Forwarded-Proto` / `X-Forwarded-Host` from its own `{scheme}` / `{host}` placeholders instead of forwarding the client's headers, and `TRUST_PROXY` is documented for **web** too (it keys the DCR rate limit, §49.9). `AI_ALLOW_PRIVATE_BASE_URL=1` is the explicit opt-in for an on-network AI provider (§49.11); a platform admin can also allow private-network (but not loopback or link-local) AI hosts from the AI integration card (§40.16).
+- **Hardening shipped with §49 (October 2026 OWASP review, round 2):** runtime images move to **Node 22** (`node:22-alpine` / `node:22-slim`, `engines.node >= 22`) and every third-party image in compose and Helm (Postgres, MinIO, ClamAV, Caddy, Alpine, Node) is **pinned by digest** and bumped through reviewed changes; the MinIO console port is bound to **`127.0.0.1:9001`** (never a host interface), and web/worker authenticate to MinIO with a **bucket-scoped service account** (`S3_ACCESS_KEY` / `S3_SECRET_KEY` are now distinct from `MINIO_ROOT_*` and created by a one-shot `minio-init` job — operators add the two new `.env` values); **`CLAMAV_HOST` is set on web as well as worker** so hosted uploads are AV-scanned (§49.2); the Caddy sample sets `X-Forwarded-Proto` / `X-Forwarded-Host` from its own `{scheme}` / `{host}` placeholders instead of forwarding the client's headers, and `TRUST_PROXY` is documented for **web** too (it keyed the DCR rate limit, §49.9; since §77 retired that endpoint it resolves the client address for the agent sync API, §69). `AI_ALLOW_PRIVATE_BASE_URL=1` is the explicit opt-in for an on-network AI provider (§49.11); a platform admin can also allow private-network (but not loopback or link-local) AI hosts from the AI integration card (§40.16).
 
 ### Assumption to revisit
 - **Outbound network assumed available** (Pointer proxying + ClamAV signature updates). **Air-gapped operation would change both** — revisit if required.
@@ -1903,8 +1903,8 @@ REST under `/api`, **session-authenticated** (Auth.js/Entra — there is **no PA
 
 **MCP server & OAuth (§29)**
 - **On the worker:** `POST /mcp` (Streamable HTTP — the MCP endpoint; 25 curated tools + resource templates), `GET /mcp` (no stream: `303` → `/mcp-server` for a browser, `405` JSON for anything else — §29), `POST /oauth/token`, `POST /oauth/revoke`, `GET /.well-known/oauth-authorization-server` (RFC 8414), `GET /.well-known/oauth-protected-resource` (RFC 9728).
-- **On web:** `GET /oauth/authorize` + the consent screen (session-authenticated — the only leg needing Entra sign-in), `POST /oauth/register` (open Dynamic Client Registration, RFC 7591).
-- **Management:** `GET /api/mcp/connections` (the caller's own live grants — the `/mcp-server` page's Connections list), `DELETE /api/mcp/connections/:grantId` (revoke; audited `mcp.grant_revoked`). Admin: `GET /api/admin/mcp` (enabled flag, live-grant count, registered clients), `POST /api/admin/mcp/clients/:id/block` + `.../unblock` (platform-admin, audited). The on/off toggle itself is `PATCH /api/admin/settings { mcp_enabled }`.
+- **On web:** `GET /oauth/authorize` + the consent screen (session-authenticated — the only leg needing Entra sign-in), `/oauth/register` (retired: every method answers `410`, §77.3).
+- **Management:** `GET /api/mcp/connections` (the caller's own live grants — the `/mcp-server` page's Connections list), `DELETE /api/mcp/connections/:grantId` (revoke; audited `mcp.grant_revoked`). Admin: `GET /api/admin/mcp` (enabled flag, live-grant count, approved and unreviewed clients), `POST /api/admin/mcp/clients/:id/block` + `.../unblock` (platform-admin, audited), and the client approval routes of §77.12 (`POST /api/admin/mcp/clients/preview`, `POST /api/admin/mcp/clients`, `PATCH` and `DELETE /api/admin/mcp/clients/:id`; platform-admin, audited). The on/off toggle itself is `PATCH /api/admin/settings { mcp_enabled }`.
 - **No REST twin for the tools.** They are implemented directly on the worker against Postgres — there is deliberately **no** generic `/api` proxy, no "act as user" service credential, and no escape-hatch tool.
 
 **Messaging (§24)**
@@ -2945,12 +2945,14 @@ substantive tightening over the June-2026 audit CSP; the other directives are un
 ### MCP server & OAuth authorization server (§29)
 Hosting an authorization server and a machine-facing API is the largest new attack surface skilly has
 added since the git gateway. The posture, in one place:
-- **Consent phishing is the primary new threat.** Mitigations: **exact-match** registered redirect URIs
-  (loopback `http://127.0.0.1` port-agnostic for CLI/desktop clients, `https` or a native app scheme
-  otherwise, **never** wildcards), **mandatory PKCE `S256`**, **resource indicators (RFC 8707)**
-  validated so a skilly token is useless elsewhere, and a consent screen naming the client, its origin
-  and the access in plain language. **Open DCR is safe precisely because consent is the gate** — a
-  registered `client_id` grants nothing until a human signs in with Entra and approves.
+- **Consent phishing is the primary new threat.** Mitigations: **only clients a platform admin
+  approved can ask for consent** (§77 — dynamic registration is retired, so no caller chooses the
+  name or the return address a colleague is shown), **exact-match** approved redirect URIs
+  (loopback port-agnostic for CLI/desktop clients, `https` or a native app scheme otherwise,
+  **never** wildcards), **mandatory PKCE `S256`**, **resource indicators (RFC 8707)** validated so
+  a skilly token is useless elsewhere, and a consent screen naming the client, where the browser
+  returns, and the access in plain language. A `client_id` still grants nothing until a human
+  signs in with Entra and approves.
 - **Credentials never touch a URL.** Bearer tokens travel in the `Authorization` header and are stored
   **sha256-hashed**; auth codes, access tokens, refresh tokens and `code_verifier` values are **never**
   written to any log, audit payload or `system_event` message (invariant #6). This is strictly better
@@ -2976,8 +2978,8 @@ added since the git gateway. The posture, in one place:
   `/api/admin/*`, catalog governance, audit/system-log reads, direct messaging and the `system`
   install flag have **no tool** and no reachable code path (§29 *Excluded surface*).
 - **Abuse bounds:** per-user and per-`(user, client)` rate limits with **writes held to the same limits
-  the web routes enforce** (an agent gets no more proposal throughput than a person), per-IP DCR
-  limiting, a 7-day prune of never-used client registrations, an admin **block** per client, and the
+  the web routes enforce** (an agent gets no more proposal throughput than a person),
+  admin-approved clients only (§77), an admin **block** and **delete** per client, and the
   platform **on/off toggle**. Limiting is per-instance like the rest of skilly's (§16 #20).
 - **Accepted residual risk:** the **resources** primitive delivers bytes without a git clone — a
   deliberate carve-out from invariant #4, governed exactly like `readme`/`download` and compensated by
@@ -3431,8 +3433,9 @@ skill-scoped, reusable, TTL'd, hard-deletable — with the *user* dimension remo
 - A short, **screenshot-driven** getting-started guide for new users, focused on the
   **consumer journey**: an unnumbered **"If you're new to the AI skill
   game"** prerequisites section (below) → **1** find a skill → **2** open it → **3** install it →
-  **4** two more ways to connect your agent (marketplaces + MCP, below) → **5** manage installed
-  skills → **6** stay in the loop → an unnumbered **"Collect the badges as you go"** achievements
+  **4** two more ways to connect your agent (marketplaces + MCP, below) → **5** work with skilly
+  from your agent over MCP (below) → **6** manage installed skills → **7** stay in the loop → an
+  unnumbered **"Collect the badges as you go"** achievements
   card (below; the only card on the page that hides itself when a platform toggle is off), plus a
   "want to contribute?" pointer and a closing CTA.
   Reached any time from the **account menu, above What's new** (the menu's first item). The intro's
@@ -3456,7 +3459,7 @@ skill-scoped, reusable, TTL'd, hard-deletable — with the *user* dimension remo
   `Terminal`), and **Linux** (terminal app / Ctrl+Alt+T), and verifying with `node -v` / `git
   --version` / `python --version` (`python3 --version` on macOS/Linux).
 - **Step 4 — "Two more ways to connect your agent"** (numbered, sits between *Install* and
-  *Manage what you've installed*): one card presenting the two alternative consumption routes as
+  *Work with skilly from your agent*): one card presenting the two alternative consumption routes as
   peers of `npx skills add`, each in its own short paragraph, in this order:
   - **Claude plugin marketplaces (§30)** — for **Claude Code** users: instead of installing skills
     one by one, add a whole slice of the catalog as a plugin marketplace with one command. One
@@ -3469,36 +3472,78 @@ skill-scoped, reusable, TTL'd, hard-deletable — with the *user* dimension remo
     may add, shows its skills and plugins side by side, and hands out the add command in three
     flavours (Terminal, Claude CLI, Settings file — §30.6); the key in it is personal, and
     everything added shows up under **My marketplaces** in the account menu (the Added
-    marketplaces page — mentioned in prose only, no button). Step 5 likewise names the menu
+    marketplaces page — mentioned in prose only, no button). Step 6 likewise names the menu
     entry **My skills** as the way to the Installed skills page.
     - **Why this correction ships with the Achievements card:** the paragraph was written at
       v1.149.0, *before* v2.0.0 replaced per-skill plugins with per-category plugins and renamed
       skill invocation. It was therefore not merely incomplete but **wrong about a breaking
       change**, on the one page every brand-new user is forced through. Corrected here rather than
       deferred to its own cycle.
-  - **MCP server (§29)** — connect **Claude Code, Claude Desktop, VS Code, or Cursor** to skilly directly.
-    No credential goes into any config file: the user signs in once in the browser, after which the
-    agent can search the catalog, read skills, install them, and propose new ones on the user's
-    behalf. A connection can be revoked at any time from the **MCP server** page.
+  - **MCP server (§29)** — one sentence: **Claude Code, Claude Desktop, VS Code, and Cursor** can
+    talk to skilly directly, and **Step 5 shows how**. The detail that used to sit here (no
+    credential in a config file, what the agent can do, revoking a connection) moved to Step 5.
   - **Client requirement stated in the card, not in the prerequisites section** (which stays
     unchanged): marketplaces need Claude Code; MCP needs an MCP-capable agent. A closing caveat
     line: *your administrator decides whether these are enabled* — the card is **static** content
     like the rest of the page and does **not** consult `mcp_enabled` / `marketplace_public_enabled`
     (a user whose platform has neither on simply finds an empty directory or the `/mcp-server` disabled
     notice, both of which explain themselves).
-  - **Two internal link buttons** below the card, same-tab (Next `Link`, not the external
-    `links` buttons which open in a new tab): **Marketplaces →** `/catalog/marketplaces` and
-    **MCP server →** `/mcp-server`. The content module gains an **`internalLinks`** field for these,
-    kept separate from `links` so the two link kinds cannot be confused.
+  - **One internal link button** below the card, same-tab (Next `Link`, not the external
+    `links` buttons which open in a new tab): **Marketplaces →** `/catalog/marketplaces`. *(The
+    **MCP server →** button moved to Step 5.)* The content module's **`internalLinks`** field holds
+    such links, kept separate from `links` so the two link kinds cannot be confused.
   - **Screenshot**: `/quickstart/connect.png` — a capture of the Marketplaces directory page
     (captured with at least one marketplace enabled so the rows show). **Re-captured** in the same
     run as the Achievements screenshot below: the shipped file predates v2.0.0 and shows the old
     per-skill marketplace page, so it is replaced by a capture of the current page, which lists
     skills and plugins side by side.
-- **Achievements card — "Collect the badges as you go"** (**unnumbered**; sits after Step 6 and
-  **before** the "want to contribute?" card). A new `kind: "achievements"` in the content module, a
-  sibling of the existing `prereq` / `contribute` kinds, so it never joins the numbered spine — the
-  numbered steps stay exactly **1–6** and `content.test.ts`'s step-sequence assertion is unchanged.
+- **Step 5 — "Work with skilly from your agent"** (numbered; sits between *Two more ways to
+  connect your agent* and *Manage what you've installed*, which becomes Step 6; *Stay in the
+  loop* becomes Step 7). Step 4 told a reader that MCP exists and sent them to another page. This
+  step tells them how to use it: how to connect, what to ask, and what the agent can and cannot
+  do.
+  - **Static, like the rest of the page.** The step carries **no command**. The command contains
+    this registry's URL and, for some clients, a client ID (§77.9), and the MCP server page hands
+    both out. The step does not consult `mcp_enabled` or the approved-client list: a reader on a
+    registry with MCP off finds the MCP server page's own notice (the Step 4 precedent).
+  - **Lead — connecting, in three moves.** Open **MCP server** from the account menu. Pick your
+    client (Claude Code, Claude Desktop / claude.ai, VS Code or Cursor) and copy the command or
+    configuration shown for it. The first time the agent reaches skilly, a browser window asks you
+    to sign in and approve the connection.
+  - **Point 1 — what to ask.** Example requests in plain words, each matching a tool the server
+    has (§29 *Tool surface*): *"Search skilly for a skill that writes release notes"*
+    (`search_skills`), *"Show me what it does before I install it"* (`get_skill`,
+    `get_skill_content`), *"Install it"* (`install_skill`: the agent receives the install command
+    and runs it), *"Which of my installed skills are out of date?"* (`list_installed_skills`).
+  - **Point 2 — contributing through the agent.** *"Propose this folder as a new skill"*, *"Ask
+    the registry for a skill that …"*, and rating or commenting on a skill. The point states that
+    a proposal still goes to a human reviewer, and that whatever the agent creates is marked as
+    coming from an agent (§29 *Attribution*).
+  - **Point 3 — the boundary.** The agent works with exactly the reader's permissions. It sees
+    only the skills they can see, and it cannot approve proposals, administer the platform or
+    delete anything (§29 *Excluded surface*).
+  - **Point 4 — safety and control.** No password or token goes into any config file. Only
+    clients the administrators approved can connect (§77). Some need a client ID, which the MCP
+    server page puts in the snippet and which is not a secret. A connection is revoked on the same
+    page.
+  - **Tool names are not printed.** They are named in this spec so the examples stay honest. The
+    card shows the sentences only.
+  - **One internal link button**: **MCP server →** `/mcp-server` (an `internalLinks` entry).
+  - **Screenshot**: `/quickstart/mcp.png` — the MCP server page's *Connect an agent* card with
+    all four client blocks showing a snippet. The `QUICKSTART` map in `e2e/shots.mjs` gains the
+    entry. Alt text: *"The MCP server page showing how to connect Claude Code, Claude Desktop, VS
+    Code and Cursor"*.
+  - **The intro is unchanged.** It already names all three routes.
+  - **Tests.** `content.test.ts`: the numbered steps run **1–7**, with this title fifth; Step 5
+    links same-tab to `/mcp-server` only and uses `/quickstart/mcp.png`; its copy names the four
+    clients, the account menu, signing in and approving, the reader's own permissions, the human
+    reviewer and revoking; Step 4 links to `/catalog/marketplaces` only and still names MCP and
+    Step 5. The e2e Quick start spec asserts the step, its screenshot and its button.
+- **Achievements card — "Collect the badges as you go"** (**unnumbered**; sits after the last
+  numbered step, Step 7, and **before** the "want to contribute?" card). A new
+  `kind: "achievements"` in the content module, a sibling of the existing `prereq` / `contribute`
+  kinds, so it never joins the numbered spine. The numbered steps were **1–6** when the card
+  shipped and are **1–7** since Step 5 was added.
   - **Framing is the nudge, not the mechanic** — §31's own stated purpose is exploration nudging,
     so the card says that skilly quietly records which parts of it you have tried, and that the
     **locked** badges name the parts you have not. Placed here deliberately: by this point the
@@ -3532,7 +3577,7 @@ skill-scoped, reusable, TTL'd, hard-deletable — with the *user* dimension remo
     permanent; the small badges under people's avatars are the competitive leaderboard ones. They
     share a visual language and would otherwise be conflated on first sight.
   - **One internal link button** — **My achievements →** `/profile#achievements` (an
-    `internalLinks` entry, same-tab, exactly like Step 4's two). It points at the **profile card,
+    `internalLinks` entry, same-tab, exactly like those of Steps 4 and 5). It points at the **profile card,
     not the hall**: a new user's own hall is nearly empty, and it is reachable from the card via
     *"View as others see it"*. The **closing CTA row is unchanged** — it already carries five
     buttons and a sixth crowds it.
@@ -4268,7 +4313,9 @@ has **no** tamper-evident hash chain and **no** append-only trigger (cheap inser
   signal worth surfacing, not polling noise. **§29 extends the same carve-out to the MCP server**
   (also `source='worker'`): `mcp_disabled` (503), `mcp_token_invalid`, `mcp_token_expired`,
   `mcp_refresh_reuse_detected`, `mcp_grant_revoked`, `mcp_client_blocked`, `mcp_rate_limited`,
-  `mcp_owner_inactive` and `mcp_upload_too_large`. **§40.8 adds AI-integration failures**
+  `mcp_owner_inactive` and `mcp_upload_too_large`. **§77.6 adds two from the authorize page**
+  (`source='web'`, status 400, throttled): `mcp_client_not_approved` and
+  `mcp_client_redirect_mismatch`. **§40.8 adds AI-integration failures**
   (`source` = `web` or `worker`, `method` `AI`, `route` `ai:<feature>`, status 502/504/500,
   throttled to one event per 15 minutes platform-wide). As at the git gateway, the **client-facing response
   never distinguishes why a credential failed** — the reason exists only in the system log — and
@@ -4881,7 +4928,7 @@ Auth.js/Entra session that only `packages/web` has. So the feature straddles bot
 | Endpoint | Process | Why there |
 |---|---|---|
 | `GET /oauth/authorize` + the consent screen | **web** | Needs the existing Entra session — a signed-in user consents in one click instead of re-authenticating |
-| `POST /oauth/register` (DCR) | **web** | Sits with the rest of the AS surface; no session needed |
+| `/oauth/register` | **web** | **Retired** (§77.3): every method answers `410`. Clients are approved by a platform admin, not registered |
 | `POST /oauth/token`, `POST /oauth/revoke` | **worker** | Called by the client machine, never a browser; belongs beside the credential validation the worker already owns |
 | `GET /.well-known/oauth-authorization-server` | **worker** | Advertised from the resource host |
 | `GET /.well-known/oauth-protected-resource` | **worker** | RFC 9728 — must be served by the resource itself |
@@ -4914,16 +4961,20 @@ Auth.js/Entra session that only `packages/web` has. So the feature straddles bot
 - **Grant type: authorization code with PKCE (`S256` mandatory).** No implicit, no password grant.
   **Resource indicators (RFC 8707)** are required and validated — a token minted for skilly is
   rejected anywhere else and vice versa.
-- **Dynamic Client Registration (RFC 7591) is open.** Any MCP client self-registers and gets a
-  `client_id`; nothing works until a **human completes the Entra login and consent leg**, which is
-  the actual gate. Registration is rate-limited per IP, and a client with **no grant after 7 days**
-  is pruned by the worker's housekeeping sweep.
-- **Redirect URIs are exact-match**, registered up front. Loopback (`http://127.0.0.1:<any-port>`)
-  is permitted with **port-agnostic** matching, as MCP desktop/CLI clients require; every other
-  scheme must be `https` (custom app schemes allowed for native clients). No wildcards, ever.
-  **Script-capable and local schemes are refused at registration** — `javascript:`, `data:`,
-  `vbscript:`, `file:`, `blob:`, `about:` (§49.5).
-- **Consent screen** (in web, after sign-in) names the **client**, the **user**, what access is being
+- **Clients are approved by a platform admin; nothing registers itself (§77).** Dynamic Client
+  Registration (RFC 7591) was open until §77 and is retired: `/oauth/register` answers `410`, and
+  the server metadata advertises no registration endpoint. A client is approved by its published
+  identity URL (a Client ID Metadata Document, which the metadata advertises with
+  `client_id_metadata_document_supported: true`) or by hand, in which case skilly issues a client
+  ID. An unapproved client is refused before sign-in. Consent is still required for every
+  connection: approval decides which clients may ask, consent decides whether this person agrees.
+- **Redirect URIs are exact-match**, approved up front. Loopback (`http://127.0.0.1`, `[::1]` or
+  `localhost`, any port — §77.7) is permitted with **port-agnostic** matching, as MCP desktop/CLI
+  clients require; every other scheme must be `https` (custom app schemes allowed for native
+  clients). No wildcards, ever. **Script-capable and local schemes are refused** — `javascript:`,
+  `data:`, `vbscript:`, `file:`, `blob:`, `about:` (§49.5).
+- **Consent screen** (in web, after sign-in) names the **client**, **where the browser returns**
+  (taken from this request's own return address, §77.6), the **user**, what access is being
   granted in plain language ("read the catalog you can already see; create proposals, ratings and
   comments as you; mint install commands for skills you can access"), and that the grant is
   revocable from the `/mcp-server` page. Approving writes an `oauth_grants` row.
@@ -5060,6 +5111,9 @@ Auth.js/Entra session that only `packages/web` has. So the feature straddles bot
   `redirect_uris` (text[]), `token_endpoint_auth_method` (`none` for public clients — the
   MCP norm), `software_id`, `software_version`, `registered_ip`, `created_at`, `last_used_at`,
   `blocked_at` (nullable — an admin block, §29 *Platform toggle*).
+- **Since §77 (migration 0116):** `source`, `app`, `approved_at`, `approved_by_user_id` and
+  `metadata_fetched_at` (§77.11). For a client approved by its identity URL, `client_id` is that
+  URL.
 - **Public clients only in v1** (`none`): MCP desktop/CLI clients cannot keep a secret. PKCE is the
   compensating control.
 
@@ -5276,7 +5330,7 @@ depend on knowing:
 - **Co-install / related-skills (§10) and the leaderboard (§21) inherit this for free**, since both
   read the same adoption signal.
 - **Prometheus** (§16 #15) gains counters for MCP tool calls (by tool + outcome), resource reads,
-  token mints/rotations, and DCR registrations.
+  and token mints/rotations. *(The DCR registration counter went with the endpoint, §77.)*
 
 ### Rate limiting
 
@@ -5284,7 +5338,8 @@ depend on knowing:
   agent cannot consume a user's whole allowance.
 - **Classes:** reads (search / detail / resource) generous; **writes** (propose, comment, rate,
   request) at the **same limits the web routes already enforce** — an agent gets no more proposal
-  throughput than a person; `install_skill` at the existing install-mint limit; **DCR** per-IP.
+  throughput than a person; `install_skill` at the existing install-mint limit. *(The per-IP DCR
+  limit went with the endpoint, §77.3.)*
 - **A per-IP flood guard in front of both mounts** (default 600 req/min). The MCP and OAuth routes
   are limited separately from the worker's git and SCIM limiters (§22), which are sized for clones and
   provisioning, not a working agent. An UNAUTHENTICATED caller never reaches the per-user buckets,
@@ -5301,11 +5356,13 @@ depend on knowing:
   **`access_log`** (content reads, `source='mcp_resource'`) and **`system_event`** (§25) for failures.
 - **`system_event` error codes** (new, `source='worker'`): `mcp_disabled`, `mcp_token_invalid`,
   `mcp_token_expired`, `mcp_refresh_reuse_detected`, `mcp_grant_revoked`, `mcp_client_blocked`,
-  `mcp_rate_limited`, `mcp_owner_inactive`, `mcp_upload_too_large`. As with the §23 gateway's
+  `mcp_rate_limited`, `mcp_owner_inactive`, `mcp_upload_too_large`; and from the authorize page
+  (`source='web'`, §77.6) `mcp_client_not_approved` and `mcp_client_redirect_mismatch`. As with the §23 gateway's
   `install_token_owner_inactive`, these are a deliberate carve-out from §25's "401 is excluded" rule,
   and the client-facing response **never** distinguishes *why* a credential failed.
 - **Audited OAuth events** (governance, `audit_log`): `mcp.grant_created`,
   `mcp.grant_revoked` (by the user or an admin), `mcp.client_blocked` / `mcp.client_unblocked`,
+  `mcp.client_approved` / `mcp.client_updated` / `mcp.client_deleted` (§77.13),
   and `settings.updated` for the toggle. **Token mints and rotations are NOT audited** — they are
   high-volume machine traffic and belong to telemetry, exactly as personal install-token use does
   (§11).
@@ -5316,8 +5373,9 @@ depend on knowing:
 
 - A **platform-admin card** — *Administration → MCP server* — with a single **on/off toggle**,
   **`mcp_enabled` default `true`** (the feature ships on). The card also shows the server URL, the
-  count of live grants, the count of registered clients, and a **registered-clients list** with a
-  per-client **block/unblock** control. The four numeric settings are editable there too (access-
+  count of live grants, the count of approved clients, and the **client lists** of §77.10: the
+  approved clients with **block/unblock**, edit or refresh, and delete; an *Add a client* form;
+  and the clients that registered themselves before §77, awaiting review. The four numeric settings are editable there too (access-
   and refresh-token lifetimes, the inline-upload cap and the single-read cap) — every MCP setting is
   reachable from the UI, so none of them is DB-only. Each save is validated server-side against the
   shared bounds and **audited** as `settings.updated`.
@@ -5325,8 +5383,10 @@ depend on knowing:
   untouched; every `/mcp`, `/oauth/*` and `/.well-known/oauth-*` request returns a clear
   **"MCP is disabled on this registry"** error (`503`, plus the `mcp_disabled` `system_event`), and
   everything resumes on re-enable with no re-authorization. A mistaken flip costs nobody their
-  consent. **Both flips are audited** (`settings.updated`).
-- **There is no "revoke all" button.** Per-client **block** and per-user **revoke** (on `/mcp-server`) cover
+  consent. **Both flips are audited** (`settings.updated`). `/oauth/register` answers `410`
+  whether MCP is on or off (§77.3), and the client approval routes (§77.12) work while it is off.
+- **There is no "revoke all" button.** Per-client **block**, per-client **delete** (§77.10; it
+  ends that one client's connections) and per-user **revoke** (on `/mcp-server`) cover
   the incident case at the right granularity; a one-click org-wide purge is a footgun whose only
   outcome is re-onboarding everybody. *(Deferred deliberately — revisit if an incident proves the
   need.)*
@@ -5362,7 +5422,9 @@ since consumption is universal.
 
 - **Connect** — the server URL, and setup for four clients, in this order: **Claude Code**,
   **Claude Desktop / claude.ai**, **VS Code** and **Cursor**. No credential appears in any snippet:
-  the client registers itself and the user completes the browser consent leg. *(A genuine
+  the client is one a platform admin approved (§77) and the user completes the browser consent
+  leg. A snippet may carry a **client ID**, which is an identifier and not a credential. Which
+  blocks carry one, and what a block shows when its client is missing or blocked, is §77.9. *(A genuine
   improvement on §23's token-in-URL install command, which does leak into shell history and
   committed config.)*
   - **Scope toggle — *Every project* | *This project*.** A segmented pill (the catalog's
@@ -5478,13 +5540,13 @@ since consumption is universal.
   What is new is the **volume and the consumer**: an agent reading a working set, not a person
   clicking a button. The compensating control is that a read counts as adoption and lands in
   `access_log`, so consumption stays measurable.
-- **Consent phishing** is the main new attack: exact-match redirect URIs, mandatory PKCE, a consent
-  screen naming the client and its origin, and open DCR being harmless *because* consent is the gate.
+- **Consent phishing** is the main new attack: only admin-approved clients can ask for consent
+  (§77), with exact-match redirect URIs, mandatory PKCE, and a consent screen naming the client
+  and where the browser returns.
 - **Blast radius of a stolen bearer token** is one user's read+propose authority for at most
   `mcp_access_token_ttl_minutes` — bounded far more tightly than a leaked install URL, which is
   reusable until revoked.
-- **DCR abuse** is bounded by per-IP rate limiting, the 7-day unused-client prune, and the admin
-  block list.
+- **DCR abuse** cannot occur: there is no registration endpoint (§77.3).
 
 ### Non-functional & testing
 
@@ -12900,7 +12962,7 @@ notes, as one release. Each subsection names the finding it closes (V-numbers fr
 | 1 | **The scan gate fails closed, AV included** (V5, V6). Accept and direct publish need a complete verdict; a missing one is a 409 the reviewer must override explicitly. The mirror **quarantines** a `critical` verdict instead of activating it. | "No findings" and "not scanned" used to look identical to a reviewer; the engine the deployment pays for never saw hosted bytes. |
 | 2 | **Pointer versions are pinned to a commit** (V7). The ref is resolved at verification, re-verified by the pre-scan and the mirror, and the mirror also compares its content digest with the pre-scan's. | A ref name is mutable upstream; what was reviewed must be what is served. |
 | 3 | **Visibility before everything** (V4, V9). Every skill-addressed route evaluates `isSkillVisible` on the loaded row before any status, capability or token-scope response; the git gateway resolves the token before it touches the catalog. | Invariant #3 restated as an ordering rule, so new routes cannot slip. |
-| 4 | **`/oauth/authorize` never redirects on a malformed request**; DCR stays open (V3). | Open DCR is safe because consent is the gate — but only if nothing happens before consent. |
+| 4 | **`/oauth/authorize` never redirects on a malformed request**; DCR stays open (V3). *(§77 has since retired DCR.)* | Open DCR is safe because consent is the gate — but only if nothing happens before consent. |
 | 5 | **The audit trim becomes a `SECURITY DEFINER` function and the app role loses UPDATE/DELETE again** (V12). The trim feature stays. | Invariant #5 must hold at the database layer, not by convention in one TypeScript function. |
 | 6 | **SCIM/reconcile provisioning events are audited** (V14); **gateway refusals are recorded** (V15). | Roles come only from group membership; a privilege change with no provenance is an audit gap. |
 | 7 | **Maintainers keep the share right; owning-namespace admins are notified** (V16). | The data owner must learn of a widening; a request/approve handshake was declined again (§42.2). |
@@ -13031,7 +13093,8 @@ notes, as one release. Each subsection names the finding it closes (V-numbers fr
   `file:`, `blob:` and `about:` at registration (422 `invalid_redirect_uri`); every other custom
   scheme stays allowed for native clients. Existing registrations with such URIs are **deleted
   by migration 0096** (none are expected).
-- **DCR stays open** (§29); the rate-limit key changes per §49.9.
+- **DCR stayed open** in this release (§29); the rate-limit key changed per §49.9. *(§77 retires
+  DCR: clients are approved by a platform admin.)*
 
 ### 49.6 Audit trim as a `SECURITY DEFINER` function (V12)
 
@@ -13105,7 +13168,8 @@ notes, as one release. Each subsection names the finding it closes (V-numbers fr
   client sets. It now uses the same rule as the worker: with `TRUST_PROXY = n` on the web tier,
   the client is the n-th address from the right of `X-Forwarded-For`; unset, every client shares
   one bucket (§22 *Rate limiting*, "unset = don't trust"). `TRUST_PROXY` is passed to web in
-  compose and Helm.
+  compose and Helm. *(The limiter went with the endpoint in §77.3. `TRUST_PROXY` on web still
+  resolves the client address for §69.)*
 
 ### 49.10 Sharing notifies the owner (V16)
 
@@ -13194,8 +13258,9 @@ notes, as one release. Each subsection names the finding it closes (V-numbers fr
   official / featured / delete / promote: **404 precedes every other status** for an invisible
   skill, archived included.
 - `POST /api/audit/trim`: **422 `audit_trim_floor`** below one year.
-- `POST /oauth/register`: **422 `invalid_redirect_uri`** for a refused scheme. `GET
-  /oauth/authorize`: renders the error page for any malformed request.
+- `POST /oauth/register`: **422 `invalid_redirect_uri`** for a refused scheme *(retired by
+  §77.3: every method now answers `410`)*. `GET /oauth/authorize`: renders the error page for any
+  malformed request.
 - `GET /api/skills/:ns/:slug` version rows gain `status: 'quarantined'` for owners/admins, with
   `quarantine: { findings, detectedAt }`.
 - Git gateway: a token-scope mismatch answers **404** (was 403).
@@ -13225,7 +13290,8 @@ notes, as one release. Each subsection names the finding it closes (V-numbers fr
 - **No automatic yank** when the backfill AV sweep finds malware in an already-published version:
   the alert goes to maintainers and every platform admin; the decision stays human (§37.5).
 - **DCR remains open** (§29); approval-gated registration was declined to keep zero-touch MCP
-  client setup.
+  client setup. *(Reversed by §77. A later review reported the open endpoint, and published
+  client identity documents keep setup zero-touch for the tools that have one.)*
 - **Maintainers keep the share right**; a request/approve handshake was declined (§42.2).
 - **The email-based account relink at sign-in** (`lib/auth.ts`) is a tenant-policy question
   (guest accounts, writable `mail`), reviewed separately; not changed here.
@@ -16816,8 +16882,8 @@ Only skill repos change; marketplace repos and push handling are untouched.
   keyed on the token's `oid`, checked after the token and scope pass and before any database work.
   Over the limit: **429** `rate_limited` with `Retry-After`. Requests that go on to fail with a 403
   count too. Per web instance, like every limit on that utility (§14).
-- **Client IP** is the trusted-proxy client address the DCR limit already uses (`TRUST_PROXY`,
-  §49.9); `null` when it cannot be resolved.
+- **Client IP** is the trusted-proxy client address resolved under `TRUST_PROXY` (§49.9);
+  `null` when it cannot be resolved.
 - **System log (§25):** 401, 403 and 429 on this route are machine traffic and are not recorded.
   A 500 is recorded with its detail; the response carries only `internal_error`.
 - **Metrics:** a web counter `skilly_agent_sync_total{outcome}` (`ok`, `invalid_token`,
@@ -19074,3 +19140,543 @@ anyone who is not a platform admin, and **404** for an unknown or erased id, che
     The indexes of migration 0115 keep that to index scans.
   - **An admin's own overview hides what they hid.** They see their hidden values on their own
     Profile.
+
+---
+
+## 77. MCP clients are approved by administrators
+
+A security review (November 2026) reported **unauthenticated OAuth client registration**:
+`POST /oauth/register` gave any caller a working `client_id` for a client whose name and return
+address the caller chose. §29 had accepted that because consent is the gate, and §49.16 had
+declined approval-gated registration to keep setup zero-touch. This section reverses both.
+**Nothing registers itself any more.** A platform admin approves each client on the Administration
+page, and `/oauth/authorize` serves approved clients only.
+
+Most people notice nothing. Claude Code and VS Code each publish a **client identity document**
+at an `https` URL and present that URL as their `client_id` (the MCP authorization specification
+of 2025-11-25 calls it a *Client ID Metadata Document*). An admin approves the URL once, and
+those tools keep connecting with the server URL alone. A tool with no published identity gets a
+**client ID** that skilly issues and its users paste.
+
+Where this section differs from §22, §29 or §49, this section is authoritative. Those sections
+are edited to match.
+
+### 77.1 Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | **Dynamic client registration is retired.** `/oauth/register` refuses every request, and the server metadata advertises no registration endpoint. | An endpoint that creates state for an anonymous caller cannot be made attributable. Removing it closes the finding. Hardening it would leave it open. |
+| 2 | **Only platform admins add clients**, on the Administration page. Users register nothing. | Every client has an accountable approver, and the consent screen can only name a client an admin chose. |
+| 3 | A client is approved **by its identity URL** or **by hand** (a name and return addresses, for which skilly issues a client ID). | The first keeps URL-only setup for the tools that publish an identity. The second covers every other tool. |
+| 4 | An identity document is **fetched only when an admin asks**, and skilly keeps a **snapshot** of the name and the approved return addresses. It is never fetched during a sign-in. | A sign-in must not make skilly call a URL the caller picked. A vendor that later adds a return address does not widen what was approved. |
+| 5 | The admin approves **each return address**, not the document as a whole. Addresses on the user's own machine arrive ticked. Every other address arrives unticked. | A published document can list hosts that have nothing to do with the tool the admin has in mind. Cursor's lists a third party's. |
+| 6 | **The four documented clients are approved at upgrade** as built-in entries: Claude Code and VS Code by identity URL, Cursor and Claude by client ID. An admin can block or delete any of them. | Connecting keeps working on the day of the upgrade. What is approved is visible and removable. |
+| 7 | Clients that **registered themselves before this release** keep the connections they have. They accept **no new sign-in** until an admin approves them. Registrations that never led to a connection are deleted at upgrade. | Nobody's working agent stops. An unattributed client cannot gain a new user. |
+| 8 | **`http://localhost` counts as loopback.** | Claude Code and Cursor send their callback to `localhost` by name. §29 refused that name, and those tools have no setting to change it. |
+| 9 | The consent screen states **where the browser goes next**, taken from the request's own return address. It never presents a client-supplied URL as the client's identity. | The screen showed the client's self-declared `client_uri`, or the host of its *first* registered address. Neither is necessarily where the code is sent. |
+| 10 | **No registration API and no RFC 7592 endpoint.** | RFC 7592 lets a registrant manage what it registered. No registrant is left. An admin deletes a client in the UI, and the act is audited. |
+| 11 | **No pending queue.** A client that is not approved is refused with a page that names it, and the refusal goes to the System log. | The System log already shows refusals to platform admins, throttled and trimmed. A second list would again hold entries a caller chose. |
+| 12 | **Deleting a client removes its connections.** Blocking stays the reversible control. | A deleted client must not leave working tokens behind. |
+
+### 77.2 What the review asked for, and what skilly does
+
+| Remediation in the report | Outcome |
+|---|---|
+| Require a session or an initial access token on `POST /oauth/register` | Stricter. The endpoint accepts nothing (§77.3). A client exists only because a signed-in platform admin created it. |
+| Make registrations attributable to a user | `approved_by_user_id` and an audit row for every client (§77.11, §77.13). Built-in entries are attributable to the release that shipped them. |
+| RFC 7592, so a registrant can delete its client | Not applicable (decision 10). A platform admin deletes any client. |
+| Rate-limit registration and expire clients that are never authorised | There is no registration to limit. Never-authorised registrations are deleted by the migration and cannot recur. |
+| Hold new clients pending until an admin approves them | Approval is the only way a client comes to exist. |
+| Mark unapproved client names on the consent screen | An unapproved client never reaches the consent screen (§77.6). On the Administration card its name is shown in quotation marks as self-declared (§77.10). |
+
+### 77.3 The registration endpoint is retired
+
+- `/oauth/register` answers **every method** with **`410 Gone`**, `Cache-Control: no-store` and the
+  body `{ "error": "registration_not_supported", "error_description": "This registry does not
+  accept client registrations. A platform administrator approves MCP clients. See
+  <base>/mcp-server." }`.
+- It reads no request body and touches no database, so it needs no rate limit. It answers the
+  same whether MCP is on or off.
+- The route stays on **web**. The proxy split is unchanged (§13).
+- `GET /.well-known/oauth-authorization-server` drops **`registration_endpoint`** and gains
+  **`"client_id_metadata_document_supported": true`**. `token_endpoint_auth_methods_supported`
+  stays `["none"]`.
+- A client that follows the MCP priority order (a configured client ID, then its identity
+  document, then registration, then asking the user) therefore never attempts registration.
+- skilly advertises identity documents and accepts **approved URLs only**. The MCP specification
+  allows this: an authorization server may keep an allow-list, and *"Servers maintain full control
+  over their access policies."*
+- The per-IP registration limiter (§49.9) and the worker's prune of unused registrations (§29) are
+  removed. `TRUST_PROXY` on web stays, because §69 uses it.
+
+### 77.4 Clients
+
+Each `oauth_clients` row has a **source**.
+
+| Source | `client_id` | How the row comes to exist | Name and return addresses |
+|---|---|---|---|
+| `metadata` | the identity URL | an admin approves the URL (§77.5) | a snapshot of the document; the addresses are the ones the admin ticked |
+| `manual` | `mcp_` and 24 random characters, issued by skilly | an admin enters it by hand | what the admin typed |
+| `self_registered` | as the old endpoint issued it | the client registered itself before this release | as it registered them; treated as self-declared until an admin approves the client (§77.8) |
+
+- **Approved** means `approved_at` is set. `metadata` and `manual` rows are approved from
+  creation. A `self_registered` row is approved only when an admin approves it.
+- A client is **usable for a new sign-in** when it is approved and not blocked.
+- **Every client is public** (`token_endpoint_auth_method = none`), with PKCE as before. skilly
+  issues no client secret.
+- **A client ID is an identifier, not a credential.** It may appear in a snippet and in a config
+  file. It does nothing by itself: a code only ever goes to an approved return address, and only
+  after a person consents.
+- **App tag.** A client may carry one tag: `claude_code`, `claude`, `vscode` or `cursor`. The tag
+  tells the `/mcp-server` page which client that tool's block uses (§77.9). At most one client
+  holds each tag. Giving a tag to a client takes it from the client that had it, in the same
+  transaction. Usable clients with no tag are listed on the page under *Other approved clients*.
+- **Limits.** A name is 1–120 characters after trimming, with control characters and
+  bidirectional-override characters removed. A client has 1–16 return addresses (was 8), each
+  valid under §77.7. An identity URL is at most 512 characters.
+
+### 77.5 Approving a client by its identity URL
+
+An identity URL must be `https`, have a path other than `/`, and carry no fragment, username or
+password.
+
+**Fetching** happens on the web tier, and only for a platform admin's *Preview*, *Approve* or
+*Refresh*:
+
+- the host is checked with the classifier pointer ingest and the AI base URL use (§49.11).
+  Private, loopback and link-local addresses are refused, and the address that was checked is the
+  address skilly connects to;
+- one `GET` with `Accept: application/json` and no credentials. **No redirect is followed.** The
+  timeout is 5 seconds and the body is capped at 64 KiB;
+- the answer must be `200` with a JSON object.
+
+**Validating.** The document must have:
+
+- `client_id` equal to the URL, character for character;
+- `client_name`, a non-empty string;
+- `redirect_uris`, an array of 1–32 strings;
+- if present, `token_endpoint_auth_method` equal to `none`, because skilly has no confidential
+  clients;
+- if present, `grant_types` including `authorization_code`, and `response_types` including
+  `code`. Other entries are ignored (VS Code lists a device-code grant). skilly offers what §29
+  offers and nothing more.
+
+`client_uri` and `logo_uri` are stored when they are `https` URLs. They are never shown as the
+client's identity.
+
+A failure names its reason to the admin: `not_https`, `blocked_host`, `unreachable`, `redirected`,
+`too_large`, `not_json`, `client_id_mismatch`, `missing_field`, `confidential_client` or
+`no_usable_redirect`.
+
+**Preview and approve.**
+
+1. The admin pastes a URL, or picks a documented tool, which fills the URL in. *Preview* fetches
+   the document and shows its name and every return address.
+2. Each return address is a checkbox labelled with where it leads: *this computer* for loopback,
+   the host for `https`, the scheme for an app scheme. Loopback addresses are ticked. All others
+   are unticked. An address §77.7 refuses is shown disabled, with the reason.
+3. *Approve* sends the URL and the ticked addresses. The server **fetches the document again**
+   and accepts only addresses found in the document it just fetched. It never trusts the list the
+   browser sent. At least one address must be ticked.
+4. The row is written with the document's name (the admin may edit it first),
+   `metadata_fetched_at = now()` and the approving admin.
+
+**Refresh.** A `metadata` client has a *Refresh* action. It fetches the document, shows it beside
+the snapshot with added and removed addresses marked, and saves the admin's new ticks. An address
+the document no longer lists cannot stay ticked. Refresh never runs by itself. If the document no
+longer validates, the snapshot stays as it is and the admin is told why.
+
+**A stale snapshot.** When an approved `metadata` client sends a return address that is not in
+its snapshot, the sign-in fails as any mismatch does (§77.6), and a `mcp_client_redirect_mismatch`
+event names the client. An admin then knows to refresh it.
+
+**No outbound access.** A registry that cannot reach the vendor approves the tool **by hand**
+with the same return addresses. The tool then takes a pasted client ID (§77.9). The built-in
+entries of §77.8 need no fetch.
+
+### 77.6 Sign-in and consent
+
+`/oauth/authorize` checks the client first: before the rest of the request, and before sign-in.
+The duplicate-parameter check (§29) still runs ahead of it. Each failure renders the
+non-redirecting error page (§29). None redirects.
+
+| Case | The page says | System log |
+|---|---|---|
+| `client_id` is an `https` URL with no row | **This client isn't approved on this registry.** Ask a platform administrator to approve it on the Administration page: `<the URL>` | `mcp_client_not_approved`, reason `unknown_url` |
+| any other `client_id` with no row | **This client isn't registered here.** Remove skilly from your MCP client and add it again from the MCP page. | none |
+| blocked | as before (§29) | none |
+| `self_registered` and not approved | **This client registered itself before this registry required administrator approval**, so it can't be used to sign in. Remove skilly from your MCP client and add it again from the MCP page. | `mcp_client_not_approved`, reason `unreviewed` |
+
+- The URL on the first page is printed as text, cut to 200 characters. It is never a link.
+- `mcp_client_not_approved` and `mcp_client_redirect_mismatch` are `source = 'web'`, status `400`.
+  They are throttled to **one event per client ID, reason and hour**, and to **60 events an hour
+  in total** per web instance, because an unauthenticated request can cause them. The client ID in
+  the message is cut to 200 characters.
+- `mcp_client_redirect_mismatch` is written for **any approved client** whose request names a
+  return address it is not approved for, whatever its source. Its message carries that address
+  **without its query string** (invariant #6).
+- A request that passes continues as §29 describes.
+
+**The consent screen** changes in three places.
+
+- **Where you go next.** Under the heading, in place of the old origin line: *"After you answer,
+  your browser returns to **`<destination>`**."* The destination comes from **this request's
+  `redirect_uri`**, never from another address the client has: `127.0.0.1 on this computer` or
+  `localhost on this computer` for loopback (the port is left out), the host for `https`, and
+  `the <scheme>: app on this computer` for an app scheme.
+- **Nothing the client declared about itself.** `client_uri` and the client's other addresses are
+  not shown.
+- **Who vouches for it.** A line: *"Approved for this registry by its administrators."* It
+  carries no name and no date.
+
+The heading keeps the client's name. It is the approved name: an admin typed it, or accepted it
+from the identity document.
+
+`POST /oauth/consent` reads the client again at submit, as it does today. A client deleted or
+blocked since the screen rendered gets the existing pages (§29). A client that is not approved is
+refused with the *"no longer registered"* page. The UI offers no way to reach that state, so the
+check is defence in depth.
+
+**The token endpoint (worker) is unchanged.** `client_id` is compared as an opaque string, so an
+identity URL needs no special case. A blocked client is refused as before. An unapproved
+`self_registered` client **still refreshes its tokens** (decision 7). It cannot obtain a code, so
+it cannot start a new grant.
+
+### 77.7 Return addresses
+
+The §29 rules stand, with one change.
+
+- **Loopback is `127.0.0.1`, `[::1]` and `localhost`**, over `http`, with the port ignored when
+  matching. Host, path and query must equal the approved address. `localhost` and `127.0.0.1` are
+  different hosts, and each must be approved. An address may be approved with no port
+  (`http://localhost/callback`).
+- Unchanged: `https` anywhere, an app scheme for a native client, never a wildcard or a fragment,
+  and the refused schemes of §49.5.
+- **Accepted trade-off.** RFC 8252 prefers the IP literal, because the user's machine resolves
+  `localhost` and could be made to point it elsewhere. Claude Code and Cursor use the name. An
+  attacker who controls name resolution on a user's machine already controls more than this
+  redirect.
+
+Only admins enter return addresses now. These rules therefore guard against a mistake, where
+before they guarded against a hostile registrant.
+
+### 77.8 Upgrade
+
+Migration **0116** (§77.11) does three things.
+
+1. It **deletes** every existing client that has **no grant row at all**. Nobody ever approved a
+   connection for these.
+2. It **keeps** every other existing client as `self_registered` and not approved. Its grants,
+   tokens and history are untouched.
+   - Its live connections keep working. Access tokens validate and refresh tokens rotate.
+   - It cannot be used for a new sign-in (§77.6).
+   - It is listed on the Administration card under *Registered before approval was required*
+     (§77.10), where an admin approves, blocks or deletes it.
+   - Approving it makes it an ordinary approved client with the same client ID, so nobody
+     reconnects.
+3. It **inserts four built-in clients**, approved, with no approving user.
+
+| Tag | Name | Source | Client ID | Return addresses |
+|---|---|---|---|---|
+| `claude_code` | Claude Code | `metadata` | `https://claude.ai/oauth/claude-code-client-metadata` | `http://localhost/callback`, `http://127.0.0.1/callback` |
+| `vscode` | Visual Studio Code | `metadata` | `https://vscode.dev/oauth/client-metadata.json` | `http://127.0.0.1:33418/`, `https://vscode.dev/redirect` |
+| `cursor` | Cursor | `manual` | issued by the migration | `http://localhost:8787/callback`, `http://127.0.0.1:8787/callback`, `cursor://anysphere.cursor-mcp/oauth/callback` |
+| `claude` | Claude | `manual` | issued by the migration | `https://claude.ai/api/mcp/auth_callback` |
+
+- **The values are the vendors' own, read on 2026-11-30:** the two identity documents as served,
+  Cursor's MCP documentation, and Anthropic's connector documentation. They are copy, not
+  contract. An admin corrects a built-in entry like any other (§77.10).
+- **Two built-in addresses are not on the user's machine:** `vscode.dev` and `claude.ai`. They are
+  those vendors' own hosts, the tools need them, and they received codes under open registration
+  too. They are approved at upgrade as an exception to decision 5, and an admin can remove either.
+- **Cursor's entry is narrower than Cursor's document.** The cloud-agent callbacks and the
+  third-party host that document lists are left out. An admin who wants Cursor's cloud agents adds
+  that address.
+- **Cursor and Claude are `manual`.** Cursor has not announced identity-document support. Claude
+  can present a published identity, but its URL is not documented. When someone tries it, the
+  refusal page and the System log show the URL, and an admin can approve it and move the `claude`
+  tag to it.
+- A fresh install runs the same migration and gets the same four entries.
+
+**What people see after the upgrade.**
+
+- Someone already connected notices nothing until their client next has to sign in from the
+  start. It is then refused (§77.6), and they add the server again from the MCP page.
+- Someone connecting for the first time follows the MCP page, as before.
+- A shared registration with many users (a claude.ai connector that an organization owner set up)
+  is one row on the Administration card. Approving it keeps everyone connected and lets new
+  colleagues join.
+
+### 77.9 The `/mcp-server` page
+
+**Connect.** Each of the four blocks renders from the client that holds its tag.
+
+| The tagged client is | The block shows |
+|---|---|
+| `metadata`, usable | the snippet of §29, unchanged. The tool presents its own identity. |
+| `manual` or an approved `self_registered` one, usable | the snippet with the client ID in the tool's own field (below) |
+| blocked | *"A platform administrator has blocked this client."* No snippet. |
+| missing | *"This client isn't set up on this registry. A platform administrator can approve it on the Administration page."* No snippet. |
+
+With a client ID:
+
+- **Claude Code** — `claude mcp add --transport http --scope <scope> --client-id <id> skilly
+  <url>`. No `--callback-port`: Claude Code picks a free port, and loopback matching ignores it.
+- **VS Code** — the server entry gains `"oauth": { "clientId": "<id>" }`, with the note *"Needs
+  VS Code 1.123 or later."*
+- **Cursor** — the server entry gains `"auth": { "CLIENT_ID": "<id>" }`.
+- **Claude Desktop / claude.ai** — step 2 gains: *"Open **Advanced**, choose **Use your own OAuth
+  client** and paste this client ID. Leave the secret blank."* The client ID is a copy field with
+  the accessible name "Copy the Claude client ID". The labels are Anthropic's (custom connector
+  documentation, checked 2026-11-30). They are copy, not contract.
+
+Also on the page:
+
+- **The card's opening sentence** becomes: *"Add the server to your client, then approve the
+  connection in the browser window it opens. No password or token goes into your config. Some
+  clients need a client ID, which identifies the client and is not a secret."*
+- **Other approved clients.** Shown under the four blocks when a usable client has no tag. A
+  `manual` client shows its name, a copy field with its client ID (accessible name "Copy the
+  client ID for <name>") and its return addresses as text. A `metadata` client shows its name and
+  *"Connects with the server URL alone."* Neither shows a snippet, because skilly does not know
+  that tool's config format.
+- **Connections.** A row whose client is an unapproved `self_registered` one carries a muted
+  note: *"Older registration. It keeps working. When your client next asks you to sign in, remove
+  skilly from it and add it again from this page."*
+- **Snippets stay in `snippets.ts`**, which now builds each tool's snippet from `(url, scope,
+  client)`.
+- The scope toggle, the copy fields and the connector-eligibility warning are unchanged (§29).
+
+### 77.10 The Administration card
+
+The *MCP server* card's client list becomes three parts.
+
+**Approved clients.** One row per approved client:
+
+- the name;
+- pills for the source (*identity URL* or *client ID*), for *built-in* where no admin approved
+  it, and for *blocked*;
+- the app tag, if any;
+- the client ID, in mono;
+- each return address with where it leads;
+- the number of live connections, and when it was last used;
+- *"Approved by <name> on <date>"*, or *"Added at upgrade"*.
+
+Its actions:
+
+- **Block / Unblock** — as before (§29).
+- **Edit** (a `manual` or approved `self_registered` client) — the name, the tag and, for
+  `manual`, the return addresses.
+- **Refresh** (a `metadata` client) — §77.5. The name and the tag are editable there too.
+- **Delete** — confirms with: *"Delete <name>? Its N live connection(s) end now, and those people
+  will have to connect again. This can't be undone."* It deletes the row. The client's grants,
+  tokens and pending consents go with it.
+
+**Add a client.** A button that opens a form with three choices:
+
+- **A documented tool** — Claude Code, VS Code, Cursor or Claude. Picking one fills the form with
+  that tool's built-in values (§77.8) and its tag. If a client already holds the tag, the form
+  says so, and saving moves the tag.
+- **By identity URL** — §77.5.
+- **By hand** — a name, the return addresses (one per line) and an optional tag. After saving,
+  the card shows the new client ID in a copy field.
+
+**Registered before approval was required.** Shown only while such clients exist, under the text:
+*"These clients registered themselves before this registry required approval. The connections
+they have keep working. None can be used for a new sign-in until you approve it."*
+
+- One row per client: its name **in quotation marks with the note "self-declared"**, where its
+  return addresses lead, its live connections, when it registered and when it was last used.
+- Actions: **Approve**, **Block / Unblock**, **Delete**. *Approve* confirms with the name, because
+  that name is then shown on the consent screen. Approving removes control and
+  bidirectional-override characters from it (§77.4), and the admin can rename the client
+  afterwards.
+- The list shows the 200 most recently used and the total.
+
+Also:
+
+- The empty-state sentence about clients registering themselves is removed.
+- The card's summary line counts approved clients: *"on · 12 connections · 5 clients"*.
+- Every action marks the card as last watched (§5), like its other controls.
+
+### 77.11 Data model — migration 0116 `mcp_approved_clients`
+
+`oauth_clients` gains:
+
+- `source text NOT NULL`, one of `metadata`, `manual`, `self_registered`. Existing rows become
+  `self_registered`. The column has no default afterwards, so every insert names its source.
+- `app text NULL`, one of `claude_code`, `claude`, `vscode`, `cursor`, with a unique partial
+  index where it is not null.
+- `approved_at timestamptz NULL` and `approved_by_user_id uuid NULL` (FK → `users`,
+  `ON DELETE SET NULL`).
+- `metadata_fetched_at timestamptz NULL`.
+- a check that a `metadata` or `manual` row has `approved_at`;
+- a check that a `metadata` row's `client_id` starts with `https://`.
+
+The migration then runs the three steps of §77.8 and drops `idx_oauth_clients_pruning`.
+
+Unchanged:
+
+- `redirect_uris`, `blocked_at`, `last_used_at`;
+- `client_uri`, `logo_uri`, `software_id`, `software_version` and `registered_ip`. They stay for
+  the rows that have them and are never shown as a client's identity;
+- the foreign keys from `oauth_grants` and `oauth_pending_authorizations`, both
+  `ON DELETE CASCADE`. They are what makes a delete remove a client's connections.
+
+**GDPR erasure (§4).** Erasure scrubs the approver's user row and keeps it, so the card then
+reads *"Approved by Deleted User"*. `approved_by_user_id` becomes null only if the user row itself
+is deleted. The audit row keeps the approver (invariant #5).
+
+No new table and no platform setting.
+
+### 77.12 API
+
+**Platform admin only** (**403** otherwise), on the session:
+
+- **`GET /api/admin/mcp`** — `clients` is replaced by `approvedClients[]`, `unreviewedClients[]`
+  and `unreviewedTotal`. Each client: `id`, `clientId`, `clientName`, `source`, `app`,
+  `redirectUris[{ uri, leadsTo, loopback }]`, `blocked`, `liveGrants`, `createdAt`, `lastUsedAt`,
+  `approvedAt`, `approvedBy { id, name } | null`, `builtIn` and `metadataFetchedAt`.
+- **`POST /api/admin/mcp/clients/preview`** `{ url }` → `200 { clientId, clientName, clientUri,
+  redirectUris[{ uri, leadsTo, loopback, allowed, reason? }] }`, or **422** `{ error, detail }`
+  where `error` is a reason of §77.5 and `detail` says what it means. It writes nothing. With
+  `{ id }` in place of `url` it previews a refresh of that client and adds `current: string[]`.
+- **`POST /api/admin/mcp/clients`** — `{ source: "metadata", url, redirectUris, clientName?,
+  app? }` or `{ source: "manual", clientName, redirectUris, app? }` → **201** with the client.
+  **409** `client_exists` when the identity URL already has a row. **422** for a validation
+  failure.
+- **`PATCH /api/admin/mcp/clients/:id`** — any of `clientName`, `app` (`null` clears it) and
+  `redirectUris`; and `approved: true` for a `self_registered` client.
+  - For a `metadata` client, `redirectUris` triggers a new fetch and the rule of §77.5.
+  - For a `self_registered` client, `redirectUris` is **422**. It is approved as it is, or
+    deleted.
+- **`DELETE /api/admin/mcp/clients/:id`** → **204**.
+- The block and unblock route is unchanged.
+- Preview, create and a `PATCH` that carries `redirectUris` share a limit of **30 requests a
+  minute per admin**: each may make skilly fetch an identity document.
+- Every **409** and **422** from these routes is `{ error, detail }`.
+
+**Every signed-in user:**
+
+- **`GET /api/mcp/connections`** gains `clients: { claude_code, claude, vscode, cursor,
+  others[] }`.
+  - Each tagged entry is `null` or `{ source, blocked, clientId? }`. `clientId` is present unless
+    the client is a `metadata` one.
+  - `others[]` holds `{ clientName, source, clientId?, redirectUris? }` for usable clients with
+    no tag.
+  - Each connection gains `unreviewed: boolean`.
+
+**Public:**
+
+- `/oauth/register` — `410` (§77.3).
+- `GET /.well-known/oauth-authorization-server` — §77.3.
+
+### 77.13 Audit and telemetry
+
+- **Audit (`audit_log`, §11)**, with the admin as actor:
+  - `mcp.client_approved` — a client was created, or a `self_registered` one was approved.
+    `after`: `{ client, clientId, source, app, redirectUris }`.
+  - `mcp.client_updated` — the name, the tag or the return addresses changed, a refresh included.
+    `before` and `after` carry the changed fields. A tag that moved names the client it left.
+  - `mcp.client_deleted` — `before`: `{ client, clientId, source, redirectUris, liveGrants }`.
+  - `mcp.client_blocked` and `mcp.client_unblocked` — unchanged.
+- **The built-in entries and the upgrade's deletions have no audit rows.** A migration has no
+  actor. The migration file is their record.
+- **System log (§25):** `mcp_client_not_approved` and `mcp_client_redirect_mismatch` (§77.6). The
+  `410` is not recorded.
+- **Prometheus:** the registration counter is removed (§29).
+- **Logs:** a fetch of an identity document writes one structured line with the URL, the outcome
+  and the duration. The document's body is not logged.
+
+### 77.14 Tests (ship with the change)
+
+- **Unit (shared):**
+  - `validateRedirectUri` accepts `http://localhost/callback` and
+    `http://localhost:8787/callback`. It still refuses `http` off loopback, wildcards, fragments
+    and the §49.5 schemes;
+  - `redirectUriAllowed`: `localhost` is port-agnostic; `localhost` does not match an approved
+    `127.0.0.1`, nor the reverse; `http://127.0.0.1:33418/` matches `http://127.0.0.1:50123/`;
+  - the identity-document validator: every failure reason; extra grant types ignored; `client_id`
+    compared exactly (a trailing slash, a case change and a query string each fail);
+  - the *leads to* label for a loopback, an `https` and an app-scheme address;
+  - the server metadata has no `registration_endpoint` and has
+    `client_id_metadata_document_supported: true`;
+  - name cleaning removes control and bidirectional-override characters.
+- **Unit (web):**
+  - `snippets.ts`: each tool with and without a client ID. The Claude Code command carries
+    `--client-id` and no `--callback-port`. The VS Code JSON parses to `oauth.clientId`, and the
+    Cursor JSON to `auth.CLIENT_ID`;
+  - the consent screen's destination line for the three kinds of address, using the request's
+    address when the client has several;
+  - `/oauth/register`: `410` from every method, with handlers that take no request at all;
+  - the identity-document fetch against a stubbed resolver and transport: every failure reason,
+    nothing requested for a blocked host, one request for a redirect, and the read stopped at the
+    size cap;
+  - the event throttle (one per client ID, reason and hour; 60 an hour in total);
+  - which return-address boxes arrive ticked, for a new client and for a refresh.
+- **Integration (web + DB):**
+  - client management: create a `manual` client; create a
+    `metadata` client against a stubbed fetch; a ticked address that is not in the fetched
+    document is refused; a host on a private address is refused before any request; a redirect
+    answer and an oversized body are refused; **409** on a second approval of one URL; a tag moves
+    between clients; delete removes grants, tokens and pending consents and writes
+    `mcp.client_deleted` with the live count; approving a `self_registered` client keeps its
+    `client_id`;
+  - `/oauth/authorize`: an unknown URL, an unknown opaque ID, an unapproved `self_registered`
+    client, a blocked client and an approved client each get the page of §77.6. Both system events
+    are written once per throttle window;
+  - `POST /oauth/consent` refuses an unapproved client;
+  - the migration, on a database seeded with a never-granted client (deleted), a client with a
+    live grant (kept, unapproved) and a client with only a revoked grant (kept, unapproved). The
+    four built-in rows exist afterwards with their tags.
+- **Integration (worker + DB):** a code exchange and a refresh with an identity-URL `client_id`; a
+  refresh still rotates for an unapproved `self_registered` client; housekeeping no longer deletes
+  clients.
+- **e2e (`mcp-connect.spec.ts`):**
+  - the spec creates its client through `POST /api/admin/mcp/clients`, in place of the retired
+    endpoint. The registration-budget helper is removed;
+  - `/oauth/register`: `410` for a `POST` with a body the old endpoint accepted, for a `GET`, and
+    with MCP off. No client by that name exists afterwards;
+  - each client-management route answers **403** to a caller who is not signed in. *(The suite has
+    no signed-in user who is not a platform admin, so that case rests on the routes' shared
+    guard.)*
+  - the consent screen shows where the browser returns;
+  - an unknown identity URL gets the *"isn't approved"* page;
+  - the Administration card adds a client by hand, shows its client ID and deletes it;
+  - `/mcp-server` shows the Cursor block with a client ID and the Claude Code block without one.
+- **No test fetches an identity document over the network.**
+
+### 77.15 Release
+
+- `APP_VERSION` takes a **major** bump. `/oauth/register` is removed, and a client that registered
+  itself cannot sign in again until it is added afresh or an admin approves it.
+- The changelog entry tells admins that the four documented clients are approved and where to
+  review older registrations. It tells everyone to add the server again from the MCP page if their
+  client asks them to sign in and is refused.
+
+### 77.16 Out of scope and accepted trade-offs
+
+- **Out of scope:**
+  - a registration API, initial access tokens and RFC 7592 (decision 10);
+  - personal clients that a user registers for themselves;
+  - confidential clients and client secrets;
+  - fetching an identity document at sign-in, caching it by its HTTP headers, and refreshing it
+    automatically;
+  - a scheduled check that a vendor's document changed;
+  - an approval queue with notifications (decision 11);
+  - trust by domain, such as "anything on `vscode.dev`". Approval is per client.
+- **Accepted trade-offs:**
+  - **A new MCP tool needs an admin** before anyone can connect it. That is the purpose of the
+    change.
+  - **A built-in entry can go stale** when a vendor changes its callback. Sign-ins from that tool
+    then fail until an admin refreshes or edits the entry. The System log says so.
+  - **Cursor and Claude need a pasted client ID**, where they connected with the URL alone before.
+  - **Existing users add the server again** when their client next signs in from the start,
+    unless an admin approved their old registration.
+  - **Deleting a client deletes its connection history** (its grant rows), so those connections
+    leave the user activity overview (§76). The audit log keeps `mcp.grant_created` and
+    `mcp.client_deleted`.
+  - **`localhost` is accepted** as a loopback name (§77.7).
+  - **The refusal page repeats the identity URL it was sent.** It reveals nothing the caller did
+    not supply.
+  - **Two vendor hosts are approved at upgrade** (`vscode.dev`, `claude.ai`), as §77.8 explains.

@@ -134,7 +134,9 @@ async function go(page, url, waitSel) {
     ["/whats-new", "14-whats-new", "main", false],
     ["/leaderboard", "15-leaderboard", "main", false],
     ["/catalog/marketplaces", "16-marketplaces", "main", false],
-    ["/mcp-server", "17-mcp", "main", false],
+    // Quick start Step 5 (§23): the MCP page's "Connect an agent" card, framed so all four client
+    // blocks show their snippet. Clipped to the card like the achievements shot below.
+    ["/mcp-server", "17-mcp", '[data-testid="mcp-connect-card"]', false, '[data-testid="mcp-connect-card"]'],
     // Quick start's achievements card (§23): the Achievements section on the profile page, framed
     // so EARNED and LOCKED tiles are visible together — the locked how-to-earn hints are the whole
     // point of the nudge, so a capture of an empty (or a full) shelf would miss it. The capture
@@ -156,7 +158,7 @@ async function go(page, url, waitSel) {
     // The sticky topbar floats above the page and paints over whatever an element-clipped shot
     // has scrolled under it — here, the card's progress line and its Share row. Drop it for this
     // capture only; the shot is of the card, not the chrome.
-    if (name === "18-achievements") {
+    if (name === "18-achievements" || name === "17-mcp") {
       // Hide, don't remove: the topbar is fixed, so hiding it reflows nothing and the clipped
       // element stays still. Removing it (and its spacer) reflowed the page enough that
       // locator.screenshot() never saw a stable box and timed out.
@@ -184,6 +186,7 @@ async function go(page, url, waitSel) {
     "09-notifications": "notifications",
     "05-propose-hosted": "propose",
     "16-marketplaces": "connect",
+    "17-mcp": "mcp",
     "18-achievements": "achievements",
   };
   const PUB = path.resolve(process.cwd(), "public/quickstart");

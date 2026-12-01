@@ -1,27 +1,64 @@
-// e2e: the Quick start page's "Two more ways to connect your agent" step (SKILLY_SPEC.md §23) —
-// the step renders in position 4 with its two same-tab in-app buttons, which actually land on the
-// Marketplaces directory and the MCP page; the closing card carries the same two links.
+// e2e: the Quick start page's two connect steps (SKILLY_SPEC.md §23). "Two more ways to connect
+// your agent" renders in position 4 with its same-tab Marketplaces button; "Work with skilly from
+// your agent" renders in position 5 with the MCP server button and its own screenshot. The closing
+// card carries both links.
 import { authedTest as test, expect } from "./fixtures";
 
 test.describe("Quick start — connect step (§23)", () => {
-  test("step 4 renders between Install and Manage with both in-app links", async ({ page }) => {
+  test("step 4 renders after Install, before the MCP step, with the Marketplaces link", async ({ page }) => {
     await page.goto("/quick-start", { waitUntil: "domcontentloaded" });
     const headings = page.locator("main section h2");
     await expect(headings.filter({ hasText: "Two more ways to connect your agent" })).toBeVisible({ timeout: 25_000 });
     const titles = await headings.allTextContents();
     const i = titles.indexOf("Two more ways to connect your agent");
     expect(titles[i - 1]).toBe("Install it into your agent");
-    expect(titles[i + 1]).toBe("Manage what you've installed");
+    expect(titles[i + 1]).toBe("Work with skilly from your agent");
 
     const card = page.locator("main section", { hasText: "Two more ways to connect your agent" });
     const mkt = card.getByRole("link", { name: /^Marketplaces/ });
-    const mcp = card.getByRole("link", { name: /^MCP server/ });
     await expect(mkt).toHaveAttribute("href", "/catalog/marketplaces");
-    await expect(mcp).toHaveAttribute("href", "/mcp-server");
     // Same-tab: internal buttons never carry the external new-tab target.
     await expect(mkt).not.toHaveAttribute("target", "_blank");
-    await expect(mcp).not.toHaveAttribute("target", "_blank");
+    // The MCP server button moved to step 5, which is about using it.
+    await expect(card.getByRole("link", { name: /^MCP server/ })).toHaveCount(0);
+    await expect(card.getByText("Step 5 shows how.")).toBeVisible();
     await expect(card.locator("img")).toHaveAttribute("src", "/quickstart/connect.png");
+  });
+
+  // §23 Step 5 — how to use the MCP server: connect, what to ask, the boundary, safety.
+  test("step 5 renders between the connect step and Manage, with the MCP server link and screenshot", async ({ page }) => {
+    await page.goto("/quick-start", { waitUntil: "domcontentloaded" });
+    const headings = page.locator("main section h2");
+    await expect(headings.filter({ hasText: "Work with skilly from your agent" })).toBeVisible({ timeout: 25_000 });
+    const titles = await headings.allTextContents();
+    const i = titles.indexOf("Work with skilly from your agent");
+    expect(titles[i - 1]).toBe("Two more ways to connect your agent");
+    expect(titles[i + 1]).toBe("Manage what you've installed");
+
+    const card = page.locator("main section", { hasText: "Work with skilly from your agent" });
+    const mcp = card.getByRole("link", { name: /^MCP server/ });
+    await expect(mcp).toHaveAttribute("href", "/mcp-server");
+    await expect(mcp).not.toHaveAttribute("target", "_blank");
+    await expect(card.locator("img")).toHaveAttribute("src", "/quickstart/mcp.png");
+    await expect(card.locator("img")).toHaveAttribute("alt", "The MCP server page showing how to connect Claude Code, Claude Desktop, VS Code and Cursor");
+    // The screenshot is a real file, not a broken image. It loads lazily, so bring it into view.
+    await card.locator("img").scrollIntoViewIfNeeded();
+    await expect.poll(() => card.locator("img").evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 25_000 }).toBeGreaterThan(0);
+
+    // What to ask, in the reader's words — and no command: the MCP page hands that out.
+    await expect(card.getByText(/Search skilly for a skill that writes release notes/)).toBeVisible();
+    await expect(card.getByText(/exactly your permissions/)).toBeVisible();
+    await expect(card.getByText(/claude mcp add/)).toHaveCount(0);
+    await expect(card.locator("pre, .code")).toHaveCount(0);
+  });
+
+  test("the MCP server button lands on the MCP page", async ({ page }) => {
+    await page.goto("/quick-start", { waitUntil: "domcontentloaded" });
+    await expect(page.locator(".colophon-version")).toBeVisible({ timeout: 25_000 });
+    const card = page.locator("main section", { hasText: "Work with skilly from your agent" });
+    await card.getByRole("link", { name: /^MCP server/ }).click({ timeout: 25_000 });
+    await expect(page).toHaveURL(/\/mcp-server$/, { timeout: 25_000 });
+    await expect(page.getByRole("heading", { name: "MCP server" })).toBeVisible({ timeout: 25_000 });
   });
 
   test("the closing card links to Marketplaces and MCP server", async ({ page }) => {
