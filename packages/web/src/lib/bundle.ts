@@ -4,9 +4,19 @@
 import { mkdtemp, rm, readFile, readdir, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { extract } from "tar";
+import { extract, Parser } from "tar";
 import AdmZip from "adm-zip";
-import { detectArchive, stripCommonPrefix, isJunkEntry, type BundleEntry } from "@skilly/shared";
+import {
+  detectArchive,
+  stripCommonPrefix,
+  isJunkEntry,
+  zipEntryKind,
+  tarEntryKind,
+  findArchiveEntryProblems,
+  type ArchiveEntryInfo,
+  type ArchiveEntryProblem,
+  type BundleEntry,
+} from "@skilly/shared";
 
 // Decompression-bomb guards: a small archive can expand to many GB. Cap the cumulative
 // uncompressed size and entry count, and refuse non-regular entries (symlinks/devices →
@@ -105,4 +115,49 @@ export async function extractBundle(archive: Buffer, filename?: string, maxTotal
   else if (kind === "zip") files = extractZip(archive, maxTotalBytes);
   else throw new Error("unsupported archive (expected .tar.gz, .zip, or .skill)");
   return stripCommonPrefix(files);
+}
+
+// ── Archive entry check (SKILLY_SPEC.md §6 *Archive entry check*) ─────────────────────────────
+// Lists EVERY entry the archive holds — including the junk and non-regular entries extraction
+// skips — with the same libraries extraction uses, so the check reads an archive exactly as
+// extraction does. Nothing is decompressed into memory: zip reads only the central directory,
+// tar streams each member's data straight to the bit bucket.
+
+function listZipEntries(buf: Buffer): ArchiveEntryInfo[] {
+  // Central-directory entries, directory entries included; names exactly as stored.
+  return new AdmZip(buf).getEntries().map((e) => ({ path: e.entryName, kind: zipEntryKind(e.header.attr) }));
+}
+
+/** Every tar member the parser reports, plus every header it rejected and skipped (`invalid`). */
+export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
+  return new Promise((resolve, reject) => {
+    const out: ArchiveEntryInfo[] = [];
+    const parser = new Parser({
+      onReadEntry: (entry) => {
+        out.push({ path: entry.path, kind: tarEntryKind(entry.type) });
+        entry.resume(); // discard the member's data
+      },
+    });
+    // A header the parser refuses (bad checksum, a link without a target, a file WITH one) is
+    // skipped by extraction too — but another tar program may still unpack it, unscanned.
+    parser.on("warn", (code: string, _message: unknown, data?: { header?: { path?: unknown } }) => {
+      if (code === "TAR_ENTRY_INVALID") out.push({ path: String(data?.header?.path ?? ""), kind: "invalid" });
+    });
+    parser.on("error", reject);
+    parser.on("close", () => resolve(out));
+    parser.end(buf);
+  });
+}
+
+/** Every entry an uploaded or stored archive lists, detected the same way `extractBundle` does. */
+export async function listArchiveEntries(archive: Buffer, filename?: string): Promise<ArchiveEntryInfo[]> {
+  const kind = detectArchive(archive) ?? kindFromExtension(filename);
+  if (kind === "gzip") return listTarEntries(archive);
+  if (kind === "zip") return listZipEntries(archive);
+  throw new Error("unsupported archive (expected .tar.gz, .zip, or .skill)");
+}
+
+/** The entries of an archive that the §6 entry check refuses (empty = the archive passes). */
+export async function archiveEntryProblems(archive: Buffer, filename?: string): Promise<ArchiveEntryProblem[]> {
+  return findArchiveEntryProblems(await listArchiveEntries(archive, filename));
 }
