@@ -103,6 +103,9 @@ jobs:
       # §73 signed versions — its own step: it runs the publish and deprecation sweeps against the
       # whole catalog (scoped assertions), so it must not race another sweep's fixtures.
       - run: node --test packages/worker/dist/integration/signing.test.js
+      # §6 a stored version the earlier frontmatter reader accepted still publishes — its own step:
+      # it runs the publish sweep against the whole catalog.
+      - run: node --test packages/worker/dist/integration/earlierReader.test.js
       - run: pnpm --filter @skilly/web test:db
 
   build:
