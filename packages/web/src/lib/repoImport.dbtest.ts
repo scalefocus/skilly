@@ -54,6 +54,13 @@ function fixtureRepo(): string {
   // one skilly can mirror (its name is taken in the catalog, to show the folder reason wins).
   skill(".github/plugins/rimp/skills/rimp-dot", "name: rimp-dot\ndescription: Lives in a dot-folder");
   skill("odd folder/rimp-existing", "name: rimp-existing\ndescription: d");
+  // §6 *Reading the frontmatter* (issue 280): the scan reads this blob with its byte-order mark, and
+  // a block-scalar description and nested metadata keys still read as the top-level fields.
+  mkdirSync(join(dir, "skills", "rimp-bom"), { recursive: true });
+  writeFileSync(
+    join(dir, "skills", "rimp-bom", "SKILL.md"),
+    String.fromCharCode(0xfeff) + "---\nname: rimp-bom\ndescription: >-\n  Reads files\n  that start with a mark\nversion: 1.1.0\nmetadata:\n  name: Internal Helper\n  version: 0.1.0\n---\nBody.\n",
+  );
   g(["add", "-A"], "2026-04-01T10:00:00Z");
   g(["commit", "-qm", "second"], "2026-04-01T10:00:00Z");
   return dir.replace(/\\/g, "/");
@@ -140,7 +147,12 @@ test("import a whole repository: scan, submit, notifications, audit, direct, fil
   const scan = await scanRepository(pool, access, { url: URL_, ref: "main" }, { git });
   assert.ok(scan.ok, JSON.stringify(scan));
   const rows = new Map(scan.result.skills.map((s) => [s.subdir, s]));
-  assert.equal(scan.result.total, 11);
+  assert.equal(scan.result.total, 12);
+  const bomRow = rows.get("skills/rimp-bom")!;
+  assert.equal(bomRow.importable, true, "a byte-order mark does not hide the fields (issue 280)");
+  assert.equal(bomRow.name, "rimp-bom");
+  assert.equal(bomRow.description, "Reads files that start with a mark");
+  assert.equal(bomRow.frontmatter?.version, "1.1.0", "metadata.version never replaces the top-level version");
   const dotRow = rows.get(".github/plugins/rimp/skills/rimp-dot")!;
   assert.equal(dotRow.importable, true, "a skill in a dot-folder can be ticked");
   assert.equal(dotRow.reason, undefined);

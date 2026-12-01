@@ -22,6 +22,22 @@ import {
   titleize,
 } from "./repo-import.js";
 import { DIGEST_FLOOR_TYPES, DIGEST_OPTIONAL_TYPES, renderDigest } from "./email-digest.js";
+import { parseFrontmatter } from "./validate.js";
+
+test("§64.3: a SKILL.md read with its byte-order mark, a block description and nested metadata scans as importable", () => {
+  // The scan reads each blob with Buffer#toString, which keeps the mark (issue 280).
+  const md = Buffer.from(
+    String.fromCharCode(0xfeff) + "---\nname: pdf\ndescription: >-\n  Extract tables\n  from PDFs\nversion: 1.2.0\nmetadata:\n  name: Internal Helper\n  version: 0.1.0\n---\n# PDF\n",
+    "utf8",
+  ).toString("utf8");
+  assert.equal(md.charCodeAt(0), 0xfeff);
+  const fm = parseFrontmatter(md);
+  assert.equal(scanImportReason(null, fm), null);
+  const p = importPrefill({ name: fm.name ?? null, description: fm.description ?? null, frontmatter: { usageExamples: null, category: null, version: fm.version ?? null } }, "generic");
+  assert.equal(p.skillSlug, "pdf");
+  assert.equal(p.description, "Extract tables from PDFs");
+  assert.equal(p.semver, "1.2.0", "metadata.version never replaces the top-level version");
+});
 
 test("discoverSkillPaths: exact-case SKILL.md anywhere, root included, unsafe paths skipped, path order", () => {
   const paths = [
