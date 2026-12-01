@@ -58,12 +58,13 @@ import {
   validatePointerUrl,
   validateSkillsHubRef,
   validateSubdir,
+  formatArchiveEntryProblems,
   type EffectiveAccess,
   type ProposalAction,
   type ProposalState,
 } from "@skilly/shared";
-import { s3ArtifactStore } from "../storage/objectStore.js";
-import { extractBundle } from "../git/bundle.js";
+import { s3ArtifactStore, type ArtifactStore } from "../storage/objectStore.js";
+import { extractBundle, archiveEntryProblems } from "../git/bundle.js";
 import { getMaxBundleBytesSetting } from "./settings.js";
 import { M } from "../metrics.js";
 import { defaultScanners } from "../scan/pipeline.js";
@@ -781,17 +782,24 @@ async function ingestHostedBundle(
   bundleBytes: Buffer,
   skillSlug: string,
   filename: string,
+  /** Test seam: the object store (production: S3). */
+  deps: { store?: ArtifactStore } = {},
 ): Promise<{ ok: true; artifactObjectKey: string; artifactSha256: string; contentSha256: string; artifactFilename: string; scanSeverity: string } | WriteFailure> {
   const maxBytes = await getMaxBundleBytesSetting(pool);
   if (bundleBytes.length > maxBytes) return fail(`the bundle is bigger than this registry's limit of ${maxBytes} bytes`);
   const contentCap = bundleContentCap(maxBytes);
 
   let files;
+  let entryProblems;
   try {
     files = await extractBundle(bundleBytes, contentCap);
+    // §6 *Archive entry check*, exactly as POST /api/uploads: no link, special file or `..` name
+    // may ride along in the stored archive unvalidated and unscanned.
+    entryProblems = await archiveEntryProblems(bundleBytes);
   } catch (e) {
     return fail(`could not read bundle: ${(e as Error).message}`);
   }
+  if (entryProblems.length > 0) return fail(`invalid bundle: ${formatArchiveEntryProblems(entryProblems).join("; ")}`);
   const validation = validateBundle(files, { skillSlug, maxBytes: contentCap });
   if (!validation.ok) return fail(`invalid bundle: ${validation.errors.join("; ")}`);
 
@@ -805,7 +813,7 @@ async function ingestHostedBundle(
   const artifactSha256 = createHash("sha256").update(bundleBytes).digest("hex");
   const artifactObjectKey = `uploads/${userId}/${randomUUID()}.bundle`;
   try {
-    await s3ArtifactStore().put(artifactObjectKey, bundleBytes);
+    await (deps.store ?? s3ArtifactStore()).put(artifactObjectKey, bundleBytes);
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "mcp artifact put failed", err: String(e instanceof Error ? e.message : e) }));
     return fail("couldn't store the bundle — object storage is unavailable. Try again shortly.");

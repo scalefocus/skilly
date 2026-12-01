@@ -8,8 +8,11 @@
 import AdmZip from "adm-zip";
 import { resolveLatest, detectArchive, downloadExtFromFilename, fallbackDownloadExt, downloadContentType } from "@skilly/shared";
 import { pool } from "./db";
-import { s3ArtifactStore } from "./objectStore";
+import { s3ArtifactStore, type ArtifactStore } from "./objectStore";
 import { extractBundle } from "./bundle";
+import { assertServableBundle } from "./storedBundleGuard";
+
+export { UnsafeStoredBundleError } from "./storedBundleGuard";
 
 export interface SkillDownload {
   /** `<slug>-<semver>` — the route hands it, with `ext`, to the shared header helper (§78.6). */
@@ -30,8 +33,19 @@ export type DownloadFormat = "skill" | "tar.gz";
  * Build the download for a skill's version (or its latest stable). Returns null when there's
  * no downloadable artifact — no published bytes, or the requested version is yanked/missing
  * (yanked = withdrawn from serving, so it isn't downloadable either).
+ *
+ * Throws `UnsafeStoredBundleError` (→ 409) when the stored bytes would be served verbatim but fail
+ * the §6 archive entry check (*Verbatim downloads are guarded*); the `format=skill` re-pack of a
+ * tarball is built from the extracted file list and is never refused for it.
  */
-export async function buildSkillDownload(skillId: string, skillSlug: string, semver?: string, format?: DownloadFormat): Promise<SkillDownload | null> {
+export async function buildSkillDownload(
+  skillId: string,
+  skillSlug: string,
+  semver?: string,
+  format?: DownloadFormat,
+  /** Test seam: the object store (production: S3). */
+  deps: { store?: ArtifactStore } = {},
+): Promise<SkillDownload | null> {
   const skill = (await pool.query<{ tool_harness: string; type: "hosted" | "pointer" }>(
     `select tool_harness, type from skills where id = $1`,
     [skillId],
@@ -48,17 +62,19 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
   const target = semver ?? resolveLatest(rows.map((r) => r.semver));
   const row = rows.find((r) => r.semver === target);
   if (!row?.artifact_object_key) return null;
+  const artifactKey = row.artifact_object_key;
 
   let stored: Buffer;
   try {
-    stored = await s3ArtifactStore().get(row.artifact_object_key);
+    stored = await (deps.store ?? s3ArtifactStore()).get(artifactKey);
   } catch {
     return null;
   }
 
   // Resolve the extension: recorded original filename first; then magic-byte sniff (zip vs gzip);
-  // then the harness/type fallback. The bytes are served verbatim — no decompression here (they
-  // were size-capped + scanned at ingest), so there's no decompression-bomb surface on our side.
+  // then the harness/type fallback. The bytes are served verbatim (they were size-capped + scanned
+  // at ingest); the only read of them here is the entry listing below, which streams a tarball's
+  // members to the bit bucket and reads only a zip's central directory.
   const isPointer = skill.type === "pointer" || !!row.external_ref;
   const sniffed = detectArchive(stored);
   const ext =
@@ -73,6 +89,13 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
 
   const stem = `${skillSlug}-${row.semver}`;
 
+  // Every path that hands out the stored bytes unchanged runs the §6 archive entry check first
+  // (*Verbatim downloads are guarded*) — a bundle stored before the check existed may hold a link.
+  const verbatim = async (verbatimExt: string): Promise<SkillDownload> => {
+    await assertServableBundle({ route: "/api/skills/[ns]/[slug]/download", artifactKey, bytes: stored, filename: row.artifact_filename });
+    return { stem, ext: verbatimExt, contentType: downloadContentType(verbatimExt), bytes: stored };
+  };
+
   // Explicit format request (§6 "Pointer download format choice"): `tar.gz` streams the stored
   // tarball verbatim; `skill` serves zip-backed bytes verbatim under the .skill name (a .skill IS
   // a zip) or re-packs a gzip tarball into a zip. Re-packing goes through extractBundle, so the
@@ -80,12 +103,10 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
   // stripping) apply to this one decompress-on-our-side path.
   if (format === "tar.gz") {
     if (sniffed !== "gzip") throw new DownloadFormatError("this version's bundle is not a tarball — download it as .skill instead");
-    return { stem, ext: "tar.gz", contentType: downloadContentType("tar.gz"), bytes: stored };
+    return verbatim("tar.gz");
   }
   if (format === "skill") {
-    if (sniffed !== "gzip") {
-      return { stem, ext: "skill", contentType: downloadContentType("skill"), bytes: stored };
-    }
+    if (sniffed !== "gzip") return verbatim("skill");
     let entries;
     try {
       entries = await extractBundle(stored, row.artifact_filename ?? undefined);
@@ -97,10 +118,5 @@ export async function buildSkillDownload(skillId: string, skillSlug: string, sem
     return { stem, ext: "skill", contentType: downloadContentType("skill"), bytes: zip.toBuffer() };
   }
 
-  return {
-    stem,
-    ext,
-    contentType: downloadContentType(ext),
-    bytes: stored,
-  };
+  return verbatim(ext);
 }

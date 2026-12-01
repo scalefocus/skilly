@@ -7,11 +7,11 @@ import { randomUUID, createHash } from "node:crypto";
 import { pool } from "./db";
 import { proposalQuality } from "./quality";
 import { s3ArtifactStore, type ArtifactStore } from "./objectStore";
-import { extractBundle } from "./bundle";
+import { extractBundle, archiveEntryProblems } from "./bundle";
 import { findDuplicateSkill } from "./duplicate";
 import { getDuplicateEnforcement } from "./settings";
 import { fmtSize } from "./uploadError";
-import { validateBundle, runScanners, PURE_SCANNERS, maxSeverity, contentDigest, bundleContentCap, parseFrontmatter, countContentRiskFindings, type EffectiveAccess } from "@skilly/shared";
+import { validateBundle, runScanners, PURE_SCANNERS, maxSeverity, contentDigest, bundleContentCap, parseFrontmatter, countContentRiskFindings, formatArchiveEntryProblems, type EffectiveAccess } from "@skilly/shared";
 import { M } from "./metrics";
 import { resolveBundleIcon } from "@skilly/shared/icon";
 import { clamavScannerFromEnv } from "@skilly/shared/clamav";
@@ -41,10 +41,18 @@ export async function processBundleUpload(
   // is reused at publish/mirror/download so an accepted bundle is never rejected later. §6.
   const contentCap = bundleContentCap(maxBytes);
   let files;
+  let entryProblems;
   try {
     files = await extractBundle(bundleBytes, filename, contentCap);
+    // §6 *Archive entry check*: the stored bytes are served back unchanged, so the archive itself
+    // must hold no link, special file or `..` name — entries extraction skips or misreads, and
+    // which no validator, scanner or reviewer would otherwise ever see.
+    entryProblems = await archiveEntryProblems(bundleBytes, filename);
   } catch (e) {
     return Response.json({ error: `could not read bundle: ${(e as Error).message}` }, { status: 422 });
+  }
+  if (entryProblems.length > 0) {
+    return Response.json({ error: "invalid bundle", details: formatArchiveEntryProblems(entryProblems) }, { status: 422 });
   }
 
   // BLOCKING validation.

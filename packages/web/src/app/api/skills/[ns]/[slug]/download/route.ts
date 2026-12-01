@@ -8,16 +8,20 @@ import { authOptions } from "../../../../../../lib/auth";
 import { resolveUserAccess } from "../../../../../../lib/access";
 import { findSkill } from "../../../../../../lib/catalog";
 import { canManageMaintainers } from "../../../../../../lib/maintainers";
-import { buildSkillDownload, DownloadFormatError, type DownloadFormat } from "../../../../../../lib/download";
+import { buildSkillDownload, DownloadFormatError, UnsafeStoredBundleError, type DownloadFormat } from "../../../../../../lib/download";
+import { SKILL_BUNDLE_REFUSED } from "../../../../../../lib/storedBundleGuard";
 import { recordFirstDownload } from "../../../../../../lib/installs";
 import { enforceRateLimit } from "../../../../../../lib/ratelimit";
+import { withSystemLog } from "../../../../../../lib/apiLog";
 import { isSkillVisible, isSameSiteFetch } from "@skilly/shared";
 import { canonicalSkillParams } from "../../../../../../lib/skillMoves";
 import { skillDownloadDisposition } from "../../../../../../lib/downloadNames";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request, ctx: { params: Promise<{ ns: string; slug: string }> }) {
+// System-logged (§25) so a 409 refusal of a stored bundle that fails the §6 archive entry check
+// reaches platform admins — there is no sweep for such bundles.
+export const GET = withSystemLog("/api/skills/[ns]/[slug]/download", async function GET(req: Request, ctx: { params: Promise<{ ns: string; slug: string }> }) {
   const session = await getServerSession(authOptions);
   const oid = (session as { oid?: string } | null)?.oid;
   if (!oid) return Response.json({ error: "unauthenticated" }, { status: 401 });
@@ -53,6 +57,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ ns: string; slu
     dl = await buildSkillDownload(skill.id, (await canonicalSkillParams(ctx.params)).slug, semver, format);
   } catch (e) {
     if (e instanceof DownloadFormatError) return Response.json({ error: e.message }, { status: 400 });
+    // §6 *Verbatim downloads are guarded*: a stored bundle holding a link, special file or `..`
+    // name is not served as a file (and, returning here, is never counted as a first download).
+    if (e instanceof UnsafeStoredBundleError) return Response.json({ error: SKILL_BUNDLE_REFUSED }, { status: 409 });
     throw e;
   }
   if (!dl) return Response.json({ error: "no downloadable artifact for this version" }, { status: 404 });
@@ -79,4 +86,4 @@ export async function GET(req: Request, ctx: { params: Promise<{ ns: string; slu
       "cache-control": "no-store",
     },
   });
-}
+});
