@@ -15,6 +15,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "3.0.5",
+    date: "2026-12-03",
+    summary:
+      "skilly now reads tar bundles with a newer version of its tar library, which fixes four reported problems in the old one. The upload check is also stricter: a tar bundle is refused if tar programs could disagree on what it holds, or if it hides data after its end. An older bundle like that is no longer offered as a download; installing the skill still works.",
+  },
+  {
     version: "3.0.4",
     date: "2026-12-01",
     summary:

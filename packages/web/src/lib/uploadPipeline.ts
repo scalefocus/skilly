@@ -40,19 +40,27 @@ export async function processBundleUpload(
   // is never pre-rejected by the decompression-bomb guard while a bomb still trips. The SAME cap
   // is reused at publish/mirror/download so an accepted bundle is never rejected later. §6.
   const contentCap = bundleContentCap(maxBytes);
-  let files;
+  const unreadable = (e: unknown) => Response.json({ error: `could not read bundle: ${(e as Error).message}` }, { status: 422 });
+
+  // §6 *Archive entry check*: the stored bytes are served back unchanged, so the archive itself
+  // must hold no link, special file or `..` name — entries extraction skips or misreads, and
+  // which no validator, scanner or reviewer would otherwise ever see. It runs BEFORE extraction,
+  // so an archive extraction cannot read either (a tar header node-tar stops at) gets the
+  // check's named line rather than a bare read error.
   let entryProblems;
   try {
-    files = await extractBundle(bundleBytes, filename, contentCap);
-    // §6 *Archive entry check*: the stored bytes are served back unchanged, so the archive itself
-    // must hold no link, special file or `..` name — entries extraction skips or misreads, and
-    // which no validator, scanner or reviewer would otherwise ever see.
     entryProblems = await archiveEntryProblems(bundleBytes, filename);
   } catch (e) {
-    return Response.json({ error: `could not read bundle: ${(e as Error).message}` }, { status: 422 });
+    return unreadable(e);
   }
   if (entryProblems.length > 0) {
     return Response.json({ error: "invalid bundle", details: formatArchiveEntryProblems(entryProblems) }, { status: 422 });
+  }
+  let files;
+  try {
+    files = await extractBundle(bundleBytes, filename, contentCap);
+  } catch (e) {
+    return unreadable(e);
   }
 
   // BLOCKING validation.

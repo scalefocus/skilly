@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gzipSync, gunzipSync } from "node:zlib";
 import AdmZip from "adm-zip";
 import { Header } from "tar";
 import { ingestHostedBundle } from "../mcp/writes.js";
@@ -51,6 +51,11 @@ test("MCP inline upload: link-bearing zip and tar.gz are refused, nothing stored
     const tgz = tarGzWith([{ path: "SKILL.md", body: skillMd("aec-mcp") }, { path: "references/id_rsa", type: "SymbolicLink", linkpath: "../../../.ssh/id_rsa" }]);
     const tarRes = await ingestHostedBundle(pool, userId, tgz, "aec-mcp", "aec-mcp.tar.gz", { store });
     assert.deepEqual(tarRes, { ok: false, error: 'invalid bundle: symbolic link not allowed: "references/id_rsa"' });
+
+    // v3.0.5: data after the end of the tar archive, which node-tar 8 never reads.
+    const trailing = gzipSync(Buffer.concat([gunzipSync(tarGzWith([{ path: "SKILL.md", body: skillMd("aec-mcp") }])), Buffer.from("not zero")]));
+    const trailRes = await ingestHostedBundle(pool, userId, trailing, "aec-mcp", "aec-mcp.tar.gz", { store });
+    assert.deepEqual(trailRes, { ok: false, error: "invalid bundle: data after the end of the archive not allowed" });
     assert.deepEqual(puts, [], "a refused bundle is never stored");
 
     const clean = zipWith([{ path: "SKILL.md", body: skillMd("aec-mcp"), mode: 0o100644 }, { path: "__MACOSX/._SKILL.md", body: "junk" }]);

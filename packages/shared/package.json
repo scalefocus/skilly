@@ -206,6 +206,10 @@
     "./usage-hook": {
       "types": "./dist/usage-hook.d.ts",
       "default": "./dist/usage-hook.js"
+    },
+    "./tar-entries": {
+      "types": "./dist/tar-entries.d.ts",
+      "default": "./dist/tar-entries.js"
     }
   },
   "scripts": {
@@ -213,6 +217,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.json && find dist -name '*.test.js' | xargs node --test",
     "lint": "echo \"(configure eslint)\""
+  },
+  "dependencies": {
+    "tar": "^8.1.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

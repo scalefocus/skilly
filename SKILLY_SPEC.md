@@ -806,6 +806,14 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
 - **Accepted upload formats: `.tar.gz`/`.tgz`, `.zip`, and `.skill`.** The format is detected
   by **magic bytes** (gzip `1f 8b`, zip `50 4b`), not the extension — so `.skill` works whether
   it wraps a gzipped tar or a zip. Unrecognized archives are rejected.
+- **Reading a tar archive.** skilly reads tar archives with node-tar 8 (Node 22 or later), the
+  first version with fixes for the four node-tar advisories of November 2026 (GHSA-6wwr-g865-f46r,
+  GHSA-98v3-7xjr-fg83, GHSA-25mm-r35j-6hgm, GHSA-72fp-85cc-g945). Its reader detects the
+  compression by magic bytes: gzip and zstd are decompressed, and anything else is read as a plain
+  tar. It refuses a compression ratio over **1000:1** (node-tar's default), so a tar bundle that
+  expands more than that is refused at ingest as unreadable (`could not read bundle: …`). This is in
+  addition to the size and entry caps (*Limits*, below). The *Archive entry check* decompresses
+  exactly as extraction does: the same formats, detected the same way, under the same ratio limit.
 - A **single common top-level wrapper directory is stripped** on extraction (so a bundle
   zipped as `pdf-tools/SKILL.md` normalizes to `SKILL.md` at root).
 - Top-level `SKILL.md` with YAML frontmatter: `name` (required, **must match skill slug**), `description` (required), plus `category`, `tool/harness`, `usage_examples`, `version`. Optional `scripts/`, `references/`, `assets/`.
@@ -878,22 +886,34 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   only the file list skilly extracts from it, must hold nothing that skilly did not validate and
   scan. Every ingest of an uploaded archive (`POST /api/uploads`, the chunked finaliser, the MCP
   inline upload, §29) therefore inspects **every entry the archive lists** before anything is
-  stored, including the junk entries that extraction ignores, and refuses the bundle when an
-  entry is:
+  stored, including the junk entries that extraction ignores. The check runs **before
+  extraction**, so an archive that extraction cannot read either is refused with the check's named
+  line, not a bare read error. It refuses the bundle when an entry is:
   - a **symbolic link**, a **hard link** or a **special file** (character or block device, FIFO,
     socket, or any other type that is not a regular file or a directory).
     - *tar:* any member that is not a regular file or a directory, once the format's own
       metadata records (pax headers, GNU long-name records) are consumed. "Regular file" is the
       type extraction writes out, so the rarely used contiguous-file type counts as special. So
-      does a **type the tar parser does not recognise**: the parser skips such a member without
-      reporting it, so the check must ask for skipped members explicitly, and gnutar and bsdtar
-      unpack an unknown type as an ordinary file that skilly never read.
+      does a **type the tar library does not recognise**. Extraction skips such a member, and the
+      library's entry iterator does not return it, so the check reads the parser's own events,
+      which do report it. gnutar and bsdtar unpack an unknown type as an ordinary file that skilly
+      never read.
     - *tar, unreadable headers:* a member header the tar parser rejects and skips (a bad
-      checksum, a link with no target, a regular file that carries one) is refused too.
-      Extraction skips it as well, but another tar program may still unpack it, unscanned. A
-      metadata record the parser skips because it is over its size limit (a pax header or long
-      name larger than 1 MB) counts as unreadable: the parser then names the next member by its
-      plain header while other programs apply the record, so the two would disagree on the name.
+      checksum, a missing name, a link with no target) is refused too. Extraction skips it as
+      well, but another tar program may still unpack it, unscanned.
+    - *tar, headers that tar programs read in different ways:* node-tar stops reading at a header
+      that other tar programs could give a different name or size, rather than guess. Such headers
+      include a pax header or long-name record over 1 MB, two pax headers or two long names for one
+      member, an invalid pax record, a size field that is not a number, a body on a link, device,
+      FIFO or directory, a body on a non-directory whose name ends in `/`, and a prefix after an
+      unknown `ustar` magic. The archive is refused with an unreadable-entry line naming the
+      header where reading stopped. Extraction would fail at the same header. The members before
+      it are checked as usual. No member after it can be read, so none of them is listed.
+    - *tar, data after the end of the archive:* node-tar ends an archive at its **first all-zero
+      block** and drops everything after it, but GNU tar with `-i` and Python's `tarfile` with
+      `ignore_zeros` read on and would unpack members skilly never saw. So the check refuses a tar
+      archive with **any non-zero byte after its end marker**. Zero padding after it, which most
+      tar writers add to fill a record, passes.
     - *zip:* any central-directory entry, directory entries included, whose Unix file-type bits
       (the top four bits of the mode stored in the high 16 bits of the external attributes) are
       set to anything other than regular file (`0100000`) or directory (`0040000`). An entry with
@@ -916,8 +936,9 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   The refusal is the validation error shape, `422 { error: "invalid bundle", details: [...] }`,
   with one line per offending entry: `symbolic link not allowed: "<path>"`,
   `hard link not allowed: "<path>"`, `special file not allowed: "<path>"`,
-  `unreadable entry not allowed: "<path>"` or `unsafe path: "<path>"`. An entry that is both a
-  link and badly named gets one line, for its type. Paths are JSON-quoted and cut at 200 characters; the list holds the
+  `unreadable entry not allowed: "<path>"` or `unsafe path: "<path>"`. Data after the end of a tar
+  archive gets the line `data after the end of the archive not allowed`, which names no entry, and
+  comes last. An entry that is both a link and badly named gets one line, for its type. Paths are JSON-quoted and cut at 200 characters; the list holds the
   first 20 entries and then `…and <n> more`. Nothing is stored and no scan report is written. Over
   MCP the same lines are the tool error (`invalid bundle: …`). The upload surfaces show them like
   any other validation error.
@@ -929,7 +950,9 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
     it resolves against *their* filesystem: a "reference file" that is really `~/.ssh/id_rsa`.
   - **One rule.** Which entries are refused, and the message for each, is one pure function in
     `@skilly/shared`. Each tier's extractor feeds it the entries its archive library reports, so
-    the check reads an archive exactly as extraction does.
+    the check reads an archive exactly as extraction does. The tar lister is shared too
+    (`@skilly/shared/tar-entries`, server-only), so web and worker list a tar archive with the
+    same code.
   - **Reads of stored artifacts do not change.** Every path that extracts an *already stored*
     artifact (publish, reprovision and self-heal, readme, file browser, search index, quality,
     Try a skill, MCP content, pointer refresh, the `format=skill` re-pack) keeps its extraction
@@ -938,6 +961,15 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
     A version published before this check must re-synthesize to the same tree and keep matching
     its signed statement (§73), so its extraction cannot change. What changes for such a bundle
     is only whether its bytes are served as a file (*Verbatim downloads are guarded*, below).
+    - *The one exception: node-tar 8.* node-tar 7 gets no further fixes, so stored reads use
+      node-tar 8 too (*Reading a tar archive*, above). Its reading differs from node-tar 7's only
+      for a tar archive that no ordinary tar writer produces: one with a header that tar programs
+      read in different ways, one that expands more than 1000:1, or one with members after a single
+      all-zero block. The read of such an archive fails in the first two cases. In the third, the
+      read drops the members after that block. Either way the failure is closed: nothing is
+      written out that the read did not check. Such an archive can only have been stored before
+      this release. A failed read surfaces as the read's own error, as an unreadable artifact does
+      today. There is no sweep and no migration.
   - **Pointer mirrors and repository imports are unaffected.** skilly packs those artifacts
     itself from regular files only: the mirror skips non-regular entries and the import lists
     only regular files (§64). An upstream repository that contains symlinks still mirrors,
@@ -953,7 +985,10 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
     no type bits, `..` and `..\` names, a link under `__MACOSX/`, a local header name that differs
     from the central-directory name, `/x`, `\x` and `C:x` names) and over tar members (symlink,
     hard link, FIFO, a header with a bad checksum, a pax long name on a regular file, an unknown
-    member type, an absolute name, a pax header over the parser's size limit).
+    member type, an absolute name, a pax header over the parser's size limit, two pax headers for
+    one member, a size field that is not a number, a symlink with a body, non-zero data after the
+    end marker, zero padding after it that passes, and a zstd-compressed tar that is read like a
+    gzipped one). The listing refuses a tar that expands more than 1000:1, as extraction does.
     Integration: `POST /api/uploads` and the
     MCP inline upload refuse a zip and a tar.gz that carry a link and store nothing; a clean
     bundle with macOS junk still uploads; both download routes answer `409` for a stored bundle
@@ -1004,7 +1039,9 @@ Two role scopes. Roles derive **only** from `role_mappings` against SCIM-synced 
   A bundle stored earlier may not, and it is then **not served**: the route answers `409` with
   `{ error }` and no bytes. When the check is made stricter (as it was in v3.0.4, which added
   absolute names, unknown tar types, oversized tar metadata and mismatched zip names), a stored
-  bundle that passed before can start failing here; it stays installable.
+  bundle that passed before can start failing here; it stays installable. v3.0.5 made it stricter
+  again: it added tar headers that tar programs read in different ways, and data after the end of
+  a tar archive.
   - The message for a skill is *"This bundle contains a link or an unsafe file name, so skilly
     does not serve it as a file. Install the skill with its install command instead."* For a
     proposal it is *"This bundle contains a link or an unsafe file name, so skilly does not serve
@@ -2938,7 +2975,10 @@ responsibilities. Hardening that pins or clarifies invariants here:
   unchanged and re-created them on the downloader's machine (reported December 2026). Since
   v3.0.4 the check also covers tar member types the parser does not recognise, tar metadata over
   the parser's size limit, and a zip entry whose local header name differs from its
-  central-directory name. The git gateway was never affected: served repositories hold only
+  central-directory name. Since v3.0.5 skilly reads tar archives with node-tar 8, which fixes four
+  node-tar advisories (November 2026). None of the four could be reached through skilly's code.
+  The check also refuses tar headers that tar programs read in different ways, and data after the
+  end of a tar archive. The git gateway was never affected: served repositories hold only
   regular files.
 - **October 2026 OWASP review, round 2 (§49):** the scan gate **fails closed** and hosted uploads are AV-scanned; pointer versions are pinned to a **commit**, re-verified at mirror time, and a `critical` verdict **quarantines** instead of activating; every skill-addressed route and the git gateway answer **404 before any status/capability/token-scope response** for a skill the caller cannot see; `/oauth/authorize` **never redirects on a malformed request** and script-capable redirect schemes are refused; the audit trim runs in a **`SECURITY DEFINER`** function with the app role's UPDATE/DELETE revoked again; SCIM provisioning and gateway refusals are **audited/recorded**; the AI base URL is SSRF-checked; artifact bytes are **hash-verified before every synthesis**; deploy pins images and scopes the object-store account.
 - **Rate limiting (worker HTTP surfaces)**: the worker's HTTP surfaces are fronted by

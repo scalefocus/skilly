@@ -9,7 +9,7 @@
 // E2E dev server (which rewrites packages/web/next-env.d.ts on start) waits for Typecheck to finish.
 //
 // AGENT PREREQUISITES (label: linux):
-//   - asdf with nodejs 20+ plugin, Docker Engine + the `docker compose` plugin, git, ssh.
+//   - asdf with nodejs 22+ plugin, Docker Engine + the `docker compose` plugin, git, ssh.
 //   - Ability to pull the CI stack images (Postgres, MinIO). Agents behind a registry proxy that
 //     denies Docker Hub can pin an internal mirror per build via CI_POSTGRES_IMAGE / CI_MINIO_IMAGE;
 //     left blank, each stage falls back to a second public registry before failing.

@@ -62,11 +62,13 @@ export function tarMemberBlocks(path: string, body: string): Buffer {
   return tarMember({ path, body });
 }
 
-/** A gzipped ustar archive of the given members (plus the two end-of-archive blocks). */
-export function tarGzWith(entries: TarSpec[], opts: { raw?: Buffer[]; noEnd?: boolean } = {}): Buffer {
+/** A gzipped ustar archive of the given members (plus the two end-of-archive blocks). `raw` goes
+ *  before the end blocks, `after` after them. */
+export function tarGzWith(entries: TarSpec[], opts: { raw?: Buffer[]; noEnd?: boolean; after?: Buffer[] } = {}): Buffer {
   const parts = entries.map(tarMember);
   if (opts.raw) parts.push(...opts.raw);
   if (!opts.noEnd) parts.push(Buffer.alloc(1024));
+  if (opts.after) parts.push(...opts.after);
   return gzipSync(Buffer.concat(parts));
 }
 
@@ -99,7 +101,8 @@ export function unknownTypeBlock(path: string, typeFlag: string): Buffer {
 }
 
 /** A pax extended header (`x`) whose body is over node-tar's 1 MB metadata limit, naming the next
- *  member `paxPath`. node-tar skips it; tar programs that apply it would rename the next member. */
+ *  member `paxPath`. node-tar 8 stops reading there; tar programs that apply it would rename the
+ *  next member. */
 export function oversizedPaxBlocks(paxPath: string): Buffer[] {
   const record = (k: string, v: string) => {
     const rest = ` ${k}=${v}\n`;

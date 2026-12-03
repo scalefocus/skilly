@@ -35,7 +35,7 @@
     "react-dom": "^19.3.1",
     "recharts": "^3.11.2",
     "sharp": "^0.35",
-    "tar": "^7.5.23",
+    "tar": "^8.1.0",
     "web-vitals": "^6"
   },
   "devDependencies": {

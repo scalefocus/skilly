@@ -4,19 +4,18 @@
 import { mkdtemp, rm, readFile, readdir, stat, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { extract, Parser, type ReadEntry } from "tar";
+import { extract } from "tar";
 import AdmZip from "adm-zip";
 import {
   detectArchive,
   stripCommonPrefix,
   isJunkEntry,
   zipEntryInfo,
-  tarEntryKind,
-  tarSkippedEntryKind,
   findArchiveEntryProblems,
   type ArchiveEntryInfo,
   type ArchiveEntryProblem,
 } from "@skilly/shared";
+import { listTarEntries } from "@skilly/shared/tar-entries";
 import type { SkillFile } from "./synth.js";
 
 // Decompression-bomb guards on the publish/reprovision/refresh path (runs on the singleton
@@ -108,35 +107,15 @@ export async function extractBundle(archive: Buffer, maxTotalBytes: number = DEF
 
 // ── Archive entry check (SKILLY_SPEC.md §6 *Archive entry check*) ─────────────────────────────
 // The worker twin of web/src/lib/bundle.ts: lists EVERY entry the archive holds — including the
-// junk and non-regular entries extraction skips — with the libraries extraction uses. Only the
-// MCP inline upload (an ingest) calls it; reads of stored artifacts keep extracting as before.
+// junk and non-regular entries extraction skips — with the libraries extraction uses (tar:
+// `@skilly/shared/tar-entries`, the same lister the web tier uses). Only the MCP inline upload
+// (an ingest) calls it; reads of stored artifacts keep extracting as before.
 
 function listZipEntries(buf: Buffer): ArchiveEntryInfo[] {
   // The local file header name is compared with the central-directory name too (§6 "zip, two names").
   return new AdmZip(buf).getEntries().map((e) =>
     zipEntryInfo(buf, { name: e.entryName, rawName: e.rawEntryName, externalAttributes: e.header.attr, localHeaderOffset: e.header.offset }),
   );
-}
-
-/** Every tar member the parser reports, plus every header it rejected or skipped. */
-export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
-  return new Promise((resolve, reject) => {
-    const out: ArchiveEntryInfo[] = [];
-    const parser = new Parser({
-      onReadEntry: (entry) => {
-        out.push({ path: entry.path, kind: tarEntryKind(entry.type) });
-        entry.resume(); // discard the member's data
-      },
-    });
-    parser.on("warn", (code: string, _message: unknown, data?: { header?: { path?: unknown } }) => {
-      if (code === "TAR_ENTRY_INVALID") out.push({ path: String(data?.header?.path ?? ""), kind: "invalid" });
-    });
-    // A member skipped without being reported: an unknown type, or oversized metadata.
-    parser.on("ignoredEntry", (entry: ReadEntry) => out.push({ path: entry.path, kind: tarSkippedEntryKind(entry) }));
-    parser.on("error", reject);
-    parser.on("close", () => resolve(out));
-    parser.end(buf);
-  });
 }
 
 export async function listArchiveEntries(archive: Buffer): Promise<ArchiveEntryInfo[]> {

@@ -4,20 +4,19 @@
 import { mkdtemp, rm, readFile, readdir, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { extract, Parser, type ReadEntry } from "tar";
+import { extract } from "tar";
 import AdmZip from "adm-zip";
 import {
   detectArchive,
   stripCommonPrefix,
   isJunkEntry,
   zipEntryInfo,
-  tarEntryKind,
-  tarSkippedEntryKind,
   findArchiveEntryProblems,
   type ArchiveEntryInfo,
   type ArchiveEntryProblem,
   type BundleEntry,
 } from "@skilly/shared";
+import { listTarEntries } from "@skilly/shared/tar-entries";
 
 // Decompression-bomb guards: a small archive can expand to many GB. Cap the cumulative
 // uncompressed size and entry count, and refuse non-regular entries (symlinks/devices →
@@ -122,7 +121,8 @@ export async function extractBundle(archive: Buffer, filename?: string, maxTotal
 // Lists EVERY entry the archive holds — including the junk and non-regular entries extraction
 // skips — with the same libraries extraction uses, so the check reads an archive exactly as
 // extraction does. Nothing is decompressed into memory: zip reads only the central directory,
-// tar streams each member's data straight to the bit bucket.
+// tar streams each member's data straight to the bit bucket (`@skilly/shared/tar-entries`, which
+// also reports the header where node-tar stops and any data after the end of the archive).
 
 function listZipEntries(buf: Buffer): ArchiveEntryInfo[] {
   // Central-directory entries, directory entries included; names exactly as stored.
@@ -131,30 +131,6 @@ function listZipEntries(buf: Buffer): ArchiveEntryInfo[] {
   return new AdmZip(buf).getEntries().map((e) =>
     zipEntryInfo(buf, { name: e.entryName, rawName: e.rawEntryName, externalAttributes: e.header.attr, localHeaderOffset: e.header.offset }),
   );
-}
-
-/** Every tar member the parser reports, plus every header it rejected or skipped. */
-export function listTarEntries(buf: Buffer): Promise<ArchiveEntryInfo[]> {
-  return new Promise((resolve, reject) => {
-    const out: ArchiveEntryInfo[] = [];
-    const parser = new Parser({
-      onReadEntry: (entry) => {
-        out.push({ path: entry.path, kind: tarEntryKind(entry.type) });
-        entry.resume(); // discard the member's data
-      },
-    });
-    // A header the parser refuses (bad checksum, a link without a target, a file WITH one) is
-    // skipped by extraction too — but another tar program may still unpack it, unscanned.
-    parser.on("warn", (code: string, _message: unknown, data?: { header?: { path?: unknown } }) => {
-      if (code === "TAR_ENTRY_INVALID") out.push({ path: String(data?.header?.path ?? ""), kind: "invalid" });
-    });
-    // A member the parser skips without reporting it as an entry: a type it does not recognise,
-    // or a metadata record over its size limit. The parser discards the member's data itself.
-    parser.on("ignoredEntry", (entry: ReadEntry) => out.push({ path: entry.path, kind: tarSkippedEntryKind(entry) }));
-    parser.on("error", reject);
-    parser.on("close", () => resolve(out));
-    parser.end(buf);
-  });
 }
 
 /** Every entry an uploaded or stored archive lists, detected the same way `extractBundle` does. */
