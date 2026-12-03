@@ -8,7 +8,6 @@ import {
   zipEntryInfo,
   zipLocalHeaderName,
   tarEntryKind,
-  tarSkippedEntryKind,
   isUnsafeEntryName,
   findArchiveEntryProblems,
   formatArchiveEntryProblems,
@@ -120,11 +119,12 @@ test("findArchiveEntryProblems refuses absolute names as unsafe paths", () => {
   ]);
 });
 
-test("tarSkippedEntryKind: oversized metadata is unreadable, an unknown type is special", () => {
-  assert.equal(tarSkippedEntryKind({ type: "ExtendedHeader", meta: true }), "invalid");
-  assert.equal(tarSkippedEntryKind({ type: "NextFileHasLongPath", meta: true }), "invalid");
-  assert.equal(tarSkippedEntryKind({ type: "Unsupported", meta: false }), "special");
-  assert.equal(tarSkippedEntryKind({ type: "SolarisACL", meta: false }), "special");
+test("findArchiveEntryProblems: data after the end of a tar archive is refused, with no name", () => {
+  assert.deepEqual(findArchiveEntryProblems([entry("SKILL.md"), entry("", "trailing")]), [{ path: "", reason: "trailing data" }]);
+  assert.deepEqual(formatArchiveEntryProblems([{ path: "l", reason: "symbolic link" }, { path: "", reason: "trailing data" }]), [
+    'symbolic link not allowed: "l"',
+    "data after the end of the archive not allowed",
+  ]);
 });
 
 /** A zip local file header (30 fixed bytes, then the name) at `offset` in a buffer of `size` bytes. */

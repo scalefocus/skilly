@@ -48,8 +48,10 @@ export function isJunkEntry(path: string): boolean {
 // below, which is the one place that decides what is refused and how it is worded.
 
 /** What an archive entry is, as far as the entry check cares. `invalid` is a tar header the
- *  parser could not accept, so it skipped it: extraction never saw that entry either. */
-export type ArchiveEntryKind = "file" | "directory" | "symlink" | "hardlink" | "special" | "invalid";
+ *  parser could not accept (it skipped it, or stopped reading there), or a zip entry with two
+ *  names. `trailing` is not an entry: it stands for non-zero data after the end of a tar archive,
+ *  which other tar programs may still unpack (§6 *tar, data after the end of the archive*). */
+export type ArchiveEntryKind = "file" | "directory" | "symlink" | "hardlink" | "special" | "invalid" | "trailing";
 
 export interface ArchiveEntryInfo {
   /** The entry name exactly as the archive lists it (no normalization). */
@@ -57,7 +59,7 @@ export interface ArchiveEntryInfo {
   kind: ArchiveEntryKind;
 }
 
-export type ArchiveEntryReason = "symbolic link" | "hard link" | "special file" | "unreadable entry" | "unsafe path";
+export type ArchiveEntryReason = "symbolic link" | "hard link" | "special file" | "unreadable entry" | "unsafe path" | "trailing data";
 
 export interface ArchiveEntryProblem {
   path: string;
@@ -125,8 +127,8 @@ export function zipEntryInfo(
  * A tar member's kind from node-tar's entry type name (metadata records — pax headers, GNU
  * long-name records — never reach here: the parser consumes them). Only `File` and `Directory`
  * are what extraction writes out, so every other type is refused, including the rarely used
- * contiguous-file type that extraction would silently skip, and any type node-tar does not
- * recognise.
+ * contiguous-file type that extraction would silently skip, and a type node-tar does not
+ * recognise (it names it `Unsupported`).
  */
 export function tarEntryKind(type: string): ArchiveEntryKind {
   if (type === "File") return "file";
@@ -134,16 +136,6 @@ export function tarEntryKind(type: string): ArchiveEntryKind {
   if (type === "SymbolicLink") return "symlink";
   if (type === "Link") return "hardlink";
   return "special";
-}
-
-/**
- * The kind of a tar member node-tar SKIPS without reporting it as an entry (its `ignoredEntry`
- * event). A metadata record over the parser's size limit is `invalid`: other programs would apply
- * it to the next member's name, node-tar does not. Anything else is a type node-tar does not
- * recognise — gnutar and bsdtar unpack it as a plain file skilly never read — so it is `special`.
- */
-export function tarSkippedEntryKind(skipped: { type: string; meta: boolean }): ArchiveEntryKind {
-  return skipped.meta ? "invalid" : tarEntryKind(skipped.type);
 }
 
 /**
@@ -161,6 +153,7 @@ const REASON_BY_KIND: Partial<Record<ArchiveEntryKind, ArchiveEntryReason>> = {
   hardlink: "hard link",
   special: "special file",
   invalid: "unreadable entry",
+  trailing: "trailing data",
 };
 
 /** Every entry the check refuses, in archive order. One problem per entry: the entry's type wins
@@ -186,6 +179,7 @@ const MESSAGE: Record<ArchiveEntryReason, string> = {
   "special file": "special file not allowed",
   "unreadable entry": "unreadable entry not allowed",
   "unsafe path": "unsafe path",
+  "trailing data": "data after the end of the archive not allowed",
 };
 
 /** An attacker-chosen entry name, safe to show: cut to the character cap, then JSON-quoted. */
@@ -196,7 +190,9 @@ export function quoteEntryPath(path: string): string {
 
 /** The refusal's `details` lines: one per problem, the first 20, then `…and <n> more`. */
 export function formatArchiveEntryProblems(problems: readonly ArchiveEntryProblem[]): string[] {
-  const lines = problems.slice(0, ARCHIVE_PROBLEM_LINES).map((p) => `${MESSAGE[p.reason]}: ${quoteEntryPath(p.path)}`);
+  const lines = problems
+    .slice(0, ARCHIVE_PROBLEM_LINES)
+    .map((p) => (p.reason === "trailing data" ? MESSAGE[p.reason] : `${MESSAGE[p.reason]}: ${quoteEntryPath(p.path)}`));
   if (problems.length > ARCHIVE_PROBLEM_LINES) lines.push(`…and ${problems.length - ARCHIVE_PROBLEM_LINES} more`);
   return lines;
 }

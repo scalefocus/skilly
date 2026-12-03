@@ -789,17 +789,21 @@ async function ingestHostedBundle(
   if (bundleBytes.length > maxBytes) return fail(`the bundle is bigger than this registry's limit of ${maxBytes} bytes`);
   const contentCap = bundleContentCap(maxBytes);
 
-  let files;
+  // §6 *Archive entry check*, exactly as POST /api/uploads and, like it, before extraction: no
+  // link, special file or `..` name may ride along in the stored archive unvalidated and unscanned.
   let entryProblems;
   try {
-    files = await extractBundle(bundleBytes, contentCap);
-    // §6 *Archive entry check*, exactly as POST /api/uploads: no link, special file or `..` name
-    // may ride along in the stored archive unvalidated and unscanned.
     entryProblems = await archiveEntryProblems(bundleBytes);
   } catch (e) {
     return fail(`could not read bundle: ${(e as Error).message}`);
   }
   if (entryProblems.length > 0) return fail(`invalid bundle: ${formatArchiveEntryProblems(entryProblems).join("; ")}`);
+  let files;
+  try {
+    files = await extractBundle(bundleBytes, contentCap);
+  } catch (e) {
+    return fail(`could not read bundle: ${(e as Error).message}`);
+  }
   const validation = validateBundle(files, { skillSlug, maxBytes: contentCap });
   if (!validation.ok) return fail(`invalid bundle: ${validation.errors.join("; ")}`);
 
