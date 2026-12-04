@@ -16,7 +16,7 @@
     "e2e": "playwright test -c e2e/playwright.config.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1179.0",
+    "@aws-sdk/client-s3": "^3.1182.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/montserrat": "^5.3.0",
     "@fontsource-variable/open-sans": "^5.3.0",
@@ -27,13 +27,13 @@
     "@tiptap/react": "^3.35.1",
     "@tiptap/starter-kit": "^3.35.1",
     "adm-zip": "^0.6.1",
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "next": "^16.4.6",
     "next-auth": "^4.24.15",
     "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "recharts": "^3.11.2",
+    "recharts": "^3.11.3",
     "sharp": "^0.35",
     "tar": "^8.1.0",
     "web-vitals": "^6"
