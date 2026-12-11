@@ -6,7 +6,7 @@
 // notification fan-out needs a SECOND actor publishing / requesting, so it is covered by the
 // live-DB tests (src/lib/follows.dbtest.ts, worker integration/publishFlow.test.ts).
 import { authedTest as test, expect } from "./fixtures";
-import { gotoLoaded } from "./helpers/ready";
+import { gotoLoaded, gotoReady, NAV_TIMEOUT, reloadReady } from "./helpers/ready";
 
 test.describe.configure({ mode: "serial" });
 
@@ -34,9 +34,9 @@ test("hall: Follow flips to Unfollow, the profile pane lists them, and Unfollow 
   const alice = await aliceId(page);
   await page.request.delete(`/api/users/${alice}/follow`); // clean slate between runs
 
-  await page.goto(`/achievements/${alice}`, { timeout: 20_000 });
+  await gotoReady(page, `/achievements/${alice}`);
   const follow = page.getByRole("button", { name: "Follow", exact: true });
-  await expect(follow).toBeVisible({ timeout: 20_000 });
+  await expect(follow).toBeVisible({ timeout: NAV_TIMEOUT });
   // The label flips optimistically; wait for the PUT itself before reading the server's list.
   const [put] = await Promise.all([
     page.waitForResponse((r) => r.url().includes(`/api/users/${alice}/follow`) && r.request().method() === "PUT"),
@@ -51,7 +51,7 @@ test("hall: Follow flips to Unfollow, the profile pane lists them, and Unfollow 
   // has read /api/me/following (until then it reads a bare "People I follow").
   await gotoLoaded(page, "/profile", /\/api\/me\/following$/);
   const header = page.getByRole("button", { name: /People I follow \(\d+\)/ });
-  await expect(header).toBeVisible({ timeout: 20_000 });
+  await expect(header).toBeVisible({ timeout: NAV_TIMEOUT });
   const before = Number(/\((\d+)\)/.exec((await header.textContent()) ?? "")![1]);
   expect(before).toBeGreaterThanOrEqual(1);
   await expect(header).toHaveAttribute("aria-expanded", "false");
@@ -69,13 +69,13 @@ test("hall: Follow flips to Unfollow, the profile pane lists them, and Unfollow 
   await expect(page.getByRole("button", { name: `People I follow (${before - 1})` })).toBeVisible();
 
   // The open state is remembered per browser.
-  await page.reload();
-  await expect(page.getByRole("button", { name: /People I follow \(\d+\)/ })).toHaveAttribute("aria-expanded", "true", { timeout: 20_000 });
+  await reloadReady(page);
+  await expect(page.getByRole("button", { name: /People I follow \(\d+\)/ })).toHaveAttribute("aria-expanded", "true", { timeout: NAV_TIMEOUT });
 });
 
 test("leaderboard: the Followed sort exists and a row's Follow button sits after Reach out", async ({ page }) => {
-  await page.goto("/leaderboard", { timeout: 20_000 });
-  await expect(page.getByRole("heading", { name: "Leaderboard." })).toBeVisible({ timeout: 20_000 });
+  await gotoReady(page, "/leaderboard");
+  await expect(page.getByRole("heading", { name: "Leaderboard." })).toBeVisible({ timeout: NAV_TIMEOUT });
   await page.getByRole("button", { name: "Followed", exact: true }).click();
   await expect(page.getByRole("button", { name: "Followed", exact: true })).toHaveClass(/sort-on/);
   const other = page.locator(".lb-row").filter({ has: page.getByRole("button", { name: "Reach out" }) }).first();
@@ -88,9 +88,9 @@ test("leaderboard: the Followed sort exists and a row's Follow button sits after
 });
 
 test("profile: 'Allow others to follow me' toggles off and back on", async ({ page }) => {
-  await page.goto("/profile", { timeout: 20_000 });
+  await gotoReady(page, "/profile");
   const group = page.getByRole("group", { name: "Allow others to follow me" });
-  await expect(group).toBeVisible({ timeout: 20_000 });
+  await expect(group).toBeVisible({ timeout: NAV_TIMEOUT });
   try {
     await group.getByRole("button", { name: "Off" }).click();
     await expect(group.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true");
@@ -99,6 +99,6 @@ test("profile: 'Allow others to follow me' toggles off and back on", async ({ pa
   } finally {
     await page.request.patch("/api/me", { data: { allowFollows: true } });
   }
-  await page.reload();
-  await expect(page.getByRole("group", { name: "Allow others to follow me" }).getByRole("button", { name: "On" })).toHaveAttribute("aria-pressed", "true", { timeout: 20_000 });
+  await reloadReady(page);
+  await expect(page.getByRole("group", { name: "Allow others to follow me" }).getByRole("button", { name: "On" })).toHaveAttribute("aria-pressed", "true", { timeout: NAV_TIMEOUT });
 });

@@ -17,10 +17,13 @@
 // produce (`clickAndAwait`) and assert AFTER the round-trip — deterministic on a fast box and a
 // slow one alike.
 import { expect, type Locator, type Page, type Response } from "@playwright/test";
+import { navTimeout } from "../budget";
 
 /** Route compiles under `next dev` can be slow on first hit; the warm-up (global-setup.ts) takes
- *  most of that away, but the first spec to touch a route may still pay it. */
-export const NAV_TIMEOUT = 45_000;
+ *  most of that away, but the first spec to touch a route may still pay it. And one dev server
+ *  answers every worker, so a page load takes longer as workers are added: 45 s on one worker,
+ *  scaled with the worker count under CI=1 like the per-test budget (budget.ts). */
+export const NAV_TIMEOUT = navTimeout();
 
 /** The one element that exists only after hydration + client session resolution (see header). */
 export const shellReady = (page: Page): Locator => page.getByRole("link", { name: /^Notifications/ });
