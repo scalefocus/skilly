@@ -13,7 +13,7 @@
 // `goto`'d a hash-only change of the same URL, which the browser treats as a same-document
 // navigation, so the mount effect under test never re-ran.
 import { test, expect, devSignIn, type Page } from "./fixtures";
-import { acceptNextDialog, clickAndAwait, gotoLoaded, probe } from "./helpers/ready";
+import { acceptNextDialog, clickAndAwait, gotoLoaded, gotoReady, NAV_TIMEOUT, probe } from "./helpers/ready";
 
 const SKILL = "/skills/global/pdf-tools";
 const THREAD = /\/api\/skills\/global\/pdf-tools\/discussion\?offset=0/;
@@ -84,10 +84,10 @@ test.describe("skill discussion (@global/pdf-tools)", () => {
 
     // A DIFFERENT skill's card honors the same preference on load (collapsed → no thread fetch;
     // wait for the hydrated shell and the header instead).
-    await page.goto("/skills/global/lint-fixer");
+    await gotoReady(page, "/skills/global/lint-fixer");
     const other = header(page);
-    await expect(other).toBeVisible({ timeout: 45_000 });
-    await expect(other).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
+    await expect(other).toBeVisible({ timeout: NAV_TIMEOUT });
+    await expect(other).toHaveAttribute("aria-expanded", "false", { timeout: NAV_TIMEOUT });
 
     // Expanding any card clears the preference — and fetches the thread.
     await clickAndAwait(page, () => other.click(), OTHER_THREAD);

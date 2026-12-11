@@ -10,7 +10,7 @@ import { ACHIEVEMENT_TOTAL } from "@skilly/shared/achievements";
 import type { Page } from "@playwright/test";
 import { API_TTL_MS } from "../src/components/apiCache";
 import { authedTest as test, expect } from "./fixtures";
-import { gotoReady } from "./helpers/ready";
+import { gotoReady, NAV_TIMEOUT } from "./helpers/ready";
 
 test.describe.configure({ mode: "serial" });
 
@@ -20,9 +20,9 @@ test("profile: the Achievements card — the level bar, every badge, locked hint
   await page.request.post("/api/me/onboarded"); // "Read the Manual" (idempotent — never moves the date)
   const me = await (await page.request.get("/api/me")).json();
 
-  await page.goto("/profile", { timeout: 20_000 });
+  await gotoReady(page, "/profile");
   const card = page.getByTestId("achievements-card");
-  await expect(card).toBeVisible({ timeout: 20_000 });
+  await expect(card).toBeVisible({ timeout: NAV_TIMEOUT });
   // §31.10: the level bar replaced the old "N of M earned" text line and reports the same fact.
   const bar = page.getByTestId("level-bar");
   await expect(bar).toBeVisible();
@@ -56,8 +56,8 @@ test("profile: the Achievements card — the level bar, every badge, locked hint
 
 test("hall: own view with ?badge= spotlight and the level bar; an unknown id is an empty state", async ({ page }) => {
   const me = await (await page.request.get("/api/me")).json();
-  await page.goto(`/achievements/${me.userId}?badge=onboarded`, { timeout: 20_000 });
-  await expect(page.getByRole("heading", { name: "Your hall." })).toBeVisible({ timeout: 20_000 });
+  await gotoReady(page, `/achievements/${me.userId}?badge=onboarded`);
+  await expect(page.getByRole("heading", { name: "Your hall." })).toBeVisible({ timeout: NAV_TIMEOUT });
   const tile = page.locator('[data-badge="onboarded"]');
   await expect(tile).toBeVisible();
   await expect(tile).toHaveAttribute("data-earned", "1");
@@ -68,8 +68,8 @@ test("hall: own view with ?badge= spotlight and the level bar; an unknown id is 
   await expect(page.locator("[data-badge]")).toHaveCount(ACHIEVEMENT_TOTAL);
   await expect(page.getByRole("button", { name: "Share", exact: true })).toBeVisible();
 
-  await page.goto(`/achievements/${NIL}`, { timeout: 20_000 });
-  await expect(page.getByText("No such hall")).toBeVisible({ timeout: 20_000 });
+  await gotoReady(page, `/achievements/${NIL}`);
+  await expect(page.getByText("No such hall")).toBeVisible({ timeout: NAV_TIMEOUT });
 });
 
 test("opt-out round-trips through /api/me and never hides the owner's own view", async ({ page }) => {
@@ -84,9 +84,9 @@ test("opt-out round-trips through /api/me and never hides the owner's own view",
     expect(own.hidden).toBe(false);
     expect(own.total).toBe(ACHIEVEMENT_TOTAL);
     expect(own.earned.map((e: { key: string }) => e.key)).toContain("onboarded");
-    await page.goto("/profile", { timeout: 20_000 });
+    await gotoReady(page, "/profile");
     const group = page.getByRole("group", { name: "Achievements visibility" });
-    await expect(group.getByRole("button", { name: /^Hidden/ })).toHaveAttribute("aria-pressed", "true", { timeout: 20_000 });
+    await expect(group.getByRole("button", { name: /^Hidden/ })).toHaveAttribute("aria-pressed", "true", { timeout: NAV_TIMEOUT });
   } finally {
     await page.request.patch("/api/me", { data: { achievementsHidden: false } });
   }
@@ -145,8 +145,8 @@ test("levels: the bulk map drives the bubble ring, and the opt-out removes the c
   }
 
   // The ring itself: the profile page's own bubble is labelled with the level.
-  await page.goto("/profile", { timeout: 20_000 });
-  await expect(page.getByRole("img", { name: /^(Level \d+ of 33|Hero — \d+ of 33)$/ }).first()).toBeVisible({ timeout: 20_000 });
+  await gotoReady(page, "/profile");
+  await expect(page.getByRole("img", { name: /^(Level \d+ of 33|Hero — \d+ of 33)$/ }).first()).toBeVisible({ timeout: NAV_TIMEOUT });
 });
 
 test("levels: the ring never appears on a bubble whose owner has no badges", async ({ page }) => {
@@ -177,7 +177,7 @@ test("levels: the sidebar's account bubble shows the same ring as the page's own
   const sidebar = page.locator(".user-trigger");
 
   await gotoReady(page, "/catalog");
-  await expect(sidebar.getByRole("img", { name: ringLabel(3) })).toBeVisible({ timeout: 20_000 });
+  await expect(sidebar.getByRole("img", { name: ringLabel(3) })).toBeVisible({ timeout: NAV_TIMEOUT });
 
   // Badges are earned. Let the client cache's TTL lapse so the next page's bubble really refetches —
   // otherwise both bubbles would read the cached 3 and this test would prove nothing.
@@ -187,8 +187,8 @@ test("levels: the sidebar's account bubble shows the same ring as the page's own
   // Client-side navigation through the account menu: the shell, and its bubble, stay mounted.
   await sidebar.click();
   await page.getByRole("menuitem", { name: "Profile" }).click();
-  await expect(page).toHaveURL(/\/profile$/, { timeout: 20_000 });
-  await expect(page.locator("main").getByRole("img", { name: ringLabel(10) }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page).toHaveURL(/\/profile$/, { timeout: NAV_TIMEOUT });
+  await expect(page.locator("main").getByRole("img", { name: ringLabel(10) }).first()).toBeVisible({ timeout: NAV_TIMEOUT });
   await expect(sidebar.getByRole("img", { name: ringLabel(10) })).toBeVisible();
   await expect(sidebar.getByRole("img", { name: ringLabel(3) })).toHaveCount(0);
 });
@@ -202,7 +202,7 @@ test("levels: a badge toast moves the sidebar ring at once, with no navigation",
   const sidebar = page.locator(".user-trigger");
 
   await gotoReady(page, "/catalog");
-  await expect(sidebar.getByRole("img", { name: ringLabel(3) })).toBeVisible({ timeout: 20_000 });
+  await expect(sidebar.getByRole("img", { name: ringLabel(3) })).toBeVisible({ timeout: NAV_TIMEOUT });
 
   setLevel(4);
   items = [{
@@ -214,15 +214,15 @@ test("levels: a badge toast moves the sidebar ring at once, with no navigation",
   }];
   // The shell polls every 60s and again whenever the tab regains focus — take the focus path.
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByTestId("badge-toast")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("badge-toast")).toBeVisible({ timeout: NAV_TIMEOUT });
   await expect(sidebar.getByRole("img", { name: ringLabel(4) })).toBeVisible();
 });
 
 test("notifications inbox: badge rows (when any exist) link to the profile card", async ({ page }) => {
   const j = await (await page.request.get("/api/notifications?types=achievement.earned")).json();
   test.skip(!Array.isArray(j.items) || j.items.length === 0, "this user has no badge notifications yet");
-  await page.goto("/notifications", { timeout: 20_000 });
+  await gotoReady(page, "/notifications");
   const link = page.getByRole("link", { name: /view badges/ }).first();
-  await expect(link).toBeVisible({ timeout: 20_000 });
+  await expect(link).toBeVisible({ timeout: NAV_TIMEOUT });
   await expect(link).toHaveAttribute("href", "/profile#achievements");
 });
