@@ -219,10 +219,10 @@
     "lint": "echo \"(configure eslint)\""
   },
   "dependencies": {
-    "tar": "^8.1.5"
+    "tar": "^8.1.8"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^6.0.3"
   }
 }

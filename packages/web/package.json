@@ -16,7 +16,7 @@
     "e2e": "playwright test -c e2e/playwright.config.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1186.0",
+    "@aws-sdk/client-s3": "^3.1190.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/montserrat": "^5.3.1",
     "@fontsource-variable/open-sans": "^5.3.1",
@@ -27,7 +27,7 @@
     "@tiptap/react": "^3.35.2",
     "@tiptap/starter-kit": "^3.35.2",
     "adm-zip": "^0.6.1",
-    "jose": "^6.3.0",
+    "jose": "^6.3.1",
     "next": "^16.5.1",
     "next-auth": "^4.24.15",
     "pg": "^8.23.1",
@@ -35,17 +35,17 @@
     "react-dom": "^19.3.1",
     "recharts": "^3.11.3",
     "sharp": "^0.35",
-    "tar": "^8.1.5",
+    "tar": "^8.1.8",
     "web-vitals": "^6"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@types/adm-zip": "^0.6.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   }
 }
